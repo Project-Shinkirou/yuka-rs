@@ -36,6 +36,7 @@ public final class SettingsInstrumentation extends Instrumentation {
     private String stage = "create";
     private int imageChecks;
     private int cropChecks;
+    private long activityNativeReadyMillis;
 
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments); this.arguments = arguments == null ? new Bundle() : new Bundle(arguments); start();
@@ -200,7 +201,7 @@ public final class SettingsInstrumentation extends Instrumentation {
             stage = "actual_activity_option_controls";
             checkActivity(scratch);
             if (dousei) summary.put("fd_menu_audio_after_title_reset", true);
-            summary.put("actual_activity_option_controls", true).put("passed", true);
+            summary.put("actual_activity_option_controls", true).put("activity_native_ready_ms", activityNativeReadyMillis).put("passed", true);
             code = Activity.RESULT_OK;
         } catch (Throwable error) {
             try { summary.put("passed", false).put("stage", stage).put("error", error.toString()); }
@@ -272,6 +273,7 @@ public final class SettingsInstrumentation extends Instrumentation {
 
     @SuppressWarnings("deprecation")
     private void checkActivity(File scratch) throws Exception {
+        long started = SystemClock.elapsedRealtime();
         MainActivity activity = (MainActivity) startActivitySync(new Intent(Intent.ACTION_MAIN)
             .setClassName(getTargetContext(), "org.yukars.player.MainActivity")
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
@@ -281,6 +283,7 @@ public final class SettingsInstrumentation extends Instrumentation {
             await(() -> Boolean.TRUE.equals(field(activity, "nativeReady")) && !Boolean.TRUE.equals(field(activity, "busy"))
                 && activitySettingsReady(gameView),
                 30000, "Activity did not finish opening bundled game");
+            activityNativeReadyMillis = SystemClock.elapsedRealtime() - started;
             original = activityFlags(gameView);
             touch(gameView, 390, 409, 390, 409);
             await(() -> field(activity, "settingsMenu") != null, 5000, "title options did not open original settings");

@@ -1,6 +1,6 @@
 [package]
 name = "yuka-rs"
-version = "0.2.9"
+version = "0.3.0"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "Yuka engine reconstruction and binary format research tools"
@@ -15,6 +15,9 @@ serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.150"
 image = { version = "=0.25.10", default-features = false, features = ["png", "bmp"] }
 fontdue = "=0.9.3"
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+sha2 = "=0.11.1"
+lzma-rust2 = { version = "=0.25.0", default-features = false, features = ["std", "xz", "optimization"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 minifb = "=0.28.0"
@@ -22,8 +25,7 @@ rodio = { version = "=0.20.1", default-features = false, features = ["vorbis"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "=0.21.1"
-lzma-rust2 = { version = "=0.25.0", default-features = false, features = ["std", "xz", "optimization"] }
 
 [dev-dependencies]
-lzma-rust2 = { version = "=0.25.0", default-features = false, features = ["std", "xz", "optimization"] }
+lzma-rust2 = { version = "=0.25.0", default-features = false, features = ["std", "xz", "optimization", "encoder"] }
 

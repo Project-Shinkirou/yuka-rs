@@ -1830,10 +1830,11 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "yuka-rs"
-version = "0.2.9"
+version = "0.3.0"
 dependencies = [
  "clap",
  "encoding_rs",
+ "flate2",
  "fontdue",
  "image",
  "jni",
@@ -1842,6 +1843,7 @@ dependencies = [
  "rodio",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

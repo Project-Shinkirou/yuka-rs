@@ -25,7 +25,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** Streams the signed APK's archives into seekable files, preserving the game's Save directory. */
+/** Prepares either legacy extracted files or direct APK resource mappings, preserving Save. */
 final class BundledGame {
     interface AssetSource { InputStream open(String path) throws IOException; }
     static final String MANIFEST = "bundled-game.json";
@@ -35,6 +35,7 @@ final class BundledGame {
         final String id;
         final String name;
         final boolean requiresPreparedResources;
+        final boolean directApk;
         final List<Resource> files = new ArrayList<>();
         long bytes;
 
@@ -46,6 +47,12 @@ final class BundledGame {
                 if (json.has("requiresPreparedResources") && !(json.get("requiresPreparedResources") instanceof Boolean))
                     throw new IOException("游戏资源清单更新包标记无效");
                 requiresPreparedResources = json.optBoolean("requiresPreparedResources", false);
+                String storage = json.optString("storage", "extracted");
+                if (!(storage.equals("extracted") || storage.equals("apk-blocks")))
+                    throw new IOException("游戏资源清单存储方式无效");
+                directApk = storage.equals("apk-blocks");
+                if (directApk && requiresPreparedResources)
+                    throw new IOException("APK 内按需资源不能使用不含资源的更新包");
                 if (!id.matches("[a-z0-9][a-z0-9-]{0,63}") || name.isEmpty())
                     throw new IOException("游戏资源清单标识无效");
                 JSONArray entries = json.getJSONArray("files");
@@ -54,6 +61,8 @@ final class BundledGame {
                 Set<String> names = new HashSet<>();
                 for (int index = 0; index < entries.length(); index++) {
                     Resource resource = new Resource(entries.getJSONObject(index));
+                    if (directApk != resource.encoding.equals("apk-blocks"))
+                        throw new IOException("游戏资源清单存储方式不一致");
                     if (!names.add(resource.name)) throw new IOException("游戏资源清单含重复文件");
                     bytes = Math.addExact(bytes, resource.size);
                     files.add(resource);
@@ -64,12 +73,17 @@ final class BundledGame {
         }
     }
 
-    private static final class Resource {
+    static final class Resource {
         final String name;
         final String asset;
         final long size;
         final String sha256;
         final String encoding;
+        final long encodedSize;
+        final String encodedSha256;
+        final String metadataAsset;
+        final long metadataSize;
+        final String metadataSha256;
 
         Resource(JSONObject json) throws JSONException, IOException {
             name = json.getString("name");
@@ -77,11 +91,24 @@ final class BundledGame {
             size = json.getLong("size");
             sha256 = json.getString("sha256").toLowerCase(Locale.ROOT);
             encoding = json.optString("encoding", "raw");
+            encodedSize = json.optLong("encodedSize", 0);
+            encodedSha256 = json.optString("encodedSha256", "").toLowerCase(Locale.ROOT);
+            metadataAsset = json.optString("metadataAsset", "");
+            metadataSize = json.optLong("metadataSize", 0);
+            metadataSha256 = json.optString("metadataSha256", "").toLowerCase(Locale.ROOT);
             if (!name.matches("data[0-9]+\\.ykc") || size <= 0 || !sha256.matches("[0-9a-f]{64}")
-                || !(encoding.equals("raw") || encoding.equals("xz"))
+                || !(encoding.equals("raw") || encoding.equals("xz") || encoding.equals("apk-blocks"))
+                || (encoding.equals("apk-blocks") && (encodedSize <= 0 || !encodedSha256.matches("[0-9a-f]{64}")))
+                || (encoding.equals("apk-blocks") && (metadataSize <= 0 || metadataSize > 16 * 1024 * 1024
+                    || !metadataSha256.matches("[0-9a-f]{64}") || !validAsset(metadataAsset)))
                 || asset.isEmpty() || asset.startsWith("/") || asset.contains("\\")
                 || Arrays.asList(asset.split("/", -1)).stream().anyMatch(part -> part.isEmpty() || part.equals(".") || part.equals("..")))
                 throw new IOException("游戏资源清单文件无效");
+        }
+
+        private static boolean validAsset(String path) {
+            return !path.isEmpty() && !path.startsWith("/") && !path.contains("\\")
+                && Arrays.asList(path.split("/", -1)).stream().noneMatch(part -> part.isEmpty() || part.equals(".") || part.equals(".."));
         }
     }
 
@@ -100,7 +127,14 @@ final class BundledGame {
         return prepare(path -> assets.open(path, AssetManager.ACCESS_STREAMING), bundle, privateDirectory, progress);
     }
 
+    static File prepare(AssetManager assets, String apkPath, Bundle bundle, File privateDirectory,
+                        GameImporter.Progress progress) throws IOException {
+        if (bundle.directApk) return ApkResources.prepare(assets, new File(apkPath), bundle, privateDirectory, progress);
+        return prepare(assets, bundle, privateDirectory, progress);
+    }
+
     static synchronized File prepare(AssetSource assets, Bundle bundle, File privateDirectory, GameImporter.Progress progress) throws IOException {
+        if (bundle.directApk) throw new IOException("APK 内按需资源需要当前安装包的位置");
         File directory = new File(privateDirectory, "game-bundled-" + bundle.id);
         // An update-only APK intentionally contains no archive payloads. Check
         // every cached archive before mkdir, partial cleanup, or receipt writes.
@@ -148,8 +182,16 @@ final class BundledGame {
             receipt.remove(name);
         }
         if (!obsolete.isEmpty()) writeReceipt(new File(directory, RECEIPT), receipt);
+        // Switching a new runtime back to a legacy full bundle must not leave a stale APK mount.
+        Files.deleteIfExists(new File(directory, ApkResources.MANIFEST).toPath());
+        Files.deleteIfExists(new File(directory, ApkResources.MANIFEST + ".part").toPath());
         progress.update(bundle.name + " · 资源准备完成");
         return directory;
+    }
+
+    /** Call only after the newly mapped native session and original title/UI assets opened successfully. */
+    static long finishDirectMigration(Bundle bundle, File directory) throws IOException {
+        return bundle.directApk ? ApkResources.finishMigration(bundle, directory) : 0;
     }
 
     private static File reusePrepared(Bundle bundle, File directory, GameImporter.Progress progress) throws IOException {

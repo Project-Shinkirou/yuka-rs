@@ -27,7 +27,31 @@ pub struct Archive {
     pub index_offset: u64,
     pub entries: Vec<Entry>,
     #[serde(skip)]
-    file: File,
+    file: ArchiveFile,
+}
+
+#[derive(Debug)]
+enum ArchiveFile {
+    Raw(File),
+    Blocks(Box<crate::apk_blocks::BlockReader>),
+}
+
+impl Read for ArchiveFile {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Raw(file) => file.read(bytes),
+            Self::Blocks(reader) => reader.read(bytes),
+        }
+    }
+}
+
+impl Seek for ArchiveFile {
+    fn seek(&mut self, from: SeekFrom) -> std::io::Result<u64> {
+        match self {
+            Self::Raw(file) => file.seek(from),
+            Self::Blocks(reader) => reader.seek(from),
+        }
+    }
 }
 
 fn u32_at(bytes: &[u8], at: usize) -> u32 {
@@ -47,10 +71,51 @@ fn check_range(offset: u64, size: u64, file_size: u64, label: &str) -> Result<()
 impl Archive {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
-        let mut file = File::open(path)?;
+        let file = File::open(path)?;
         let file_size = file.metadata()?.len();
+        Self::from_reader(path, ArchiveFile::Raw(file), file_size)
+    }
+
+    pub(crate) fn open_apk_blocks(
+        logical_path: &Path,
+        apk: &Path,
+        start: u64,
+        length: u64,
+        expected: u64,
+        metadata: &[u8],
+    ) -> Result<Self> {
+        let reader = crate::apk_blocks::BlockReader::open(apk, start, length, expected)?;
+        let file_size = reader.len();
+        Self::from_reader_with_index(
+            logical_path,
+            ArchiveFile::Blocks(Box::new(reader)),
+            file_size,
+            Some(metadata),
+        )
+    }
+
+    fn from_reader(path: &Path, file: ArchiveFile, file_size: u64) -> Result<Self> {
+        Self::from_reader_with_index(path, file, file_size, None)
+    }
+
+    fn from_reader_with_index(
+        path: &Path,
+        mut file: ArchiveFile,
+        file_size: u64,
+        metadata: Option<&[u8]>,
+    ) -> Result<Self> {
+        if let Some(bytes) = metadata
+            && (bytes.len() < 32 || &bytes[..8] != b"YUKAIDX1")
+        {
+            return Err("Invalid APK archive directory signature".into());
+        }
+        let mut packed_index = metadata.map(|bytes| std::io::Cursor::new(&bytes[32..]));
         let mut header = [0u8; 24];
-        file.read_exact(&mut header)?;
+        if let Some(bytes) = metadata {
+            header.copy_from_slice(&bytes[8..32]);
+        } else {
+            file.read_exact(&mut header)?;
+        }
         let version = match &header[..8] {
             b"YKC001\0\0" => 1,
             b"YKC002\0\0" => 2,
@@ -64,9 +129,13 @@ impl Archive {
         check_range(index_offset, index_size, file_size, "index")?;
         let mut entries = Vec::new();
         for i in 0..index_size / 20 {
-            file.seek(SeekFrom::Start(index_offset + i * 20))?;
             let mut record = [0u8; 20];
-            file.read_exact(&mut record)?;
+            if let Some(index) = &mut packed_index {
+                index.read_exact(&mut record)?;
+            } else {
+                file.seek(SeekFrom::Start(index_offset + i * 20))?;
+                file.read_exact(&mut record)?;
+            }
             let name_offset = u32_at(&record, 0) as u64;
             let name_size = u32_at(&record, 4) as u64;
             let offset = u32_at(&record, 8) as u64;
@@ -79,9 +148,13 @@ impl Archive {
                     format!("member {i} name exceeds the 1..65536 byte metadata limit").into(),
                 );
             }
-            file.seek(SeekFrom::Start(name_offset))?;
             let mut name_bytes = vec![0; name_size as usize];
-            file.read_exact(&mut name_bytes)?;
+            if let Some(index) = &mut packed_index {
+                index.read_exact(&mut name_bytes)?;
+            } else {
+                file.seek(SeekFrom::Start(name_offset))?;
+                file.read_exact(&mut name_bytes)?;
+            }
             if name_bytes.last() != Some(&0) {
                 return Err(format!("member {i} name is not NUL terminated").into());
             }
@@ -106,6 +179,11 @@ impl Archive {
                 size,
                 reserved: u32_at(&record, 16),
             });
+        }
+        if let Some(index) = packed_index
+            && index.position() != index.get_ref().len() as u64
+        {
+            return Err("APK directory has trailing metadata".into());
         }
         Ok(Self {
             path: path.to_owned(),

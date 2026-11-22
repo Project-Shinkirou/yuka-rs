@@ -3,7 +3,11 @@ package org.yukars.player;
 
 import android.app.Activity;
 import android.app.Instrumentation;
+import android.app.usage.StorageStats;
+import android.app.usage.StorageStatsManager;
 import android.os.Bundle;
+import android.os.Process;
+import android.os.storage.StorageManager;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -49,7 +53,9 @@ public final class BundledGameInstrumentation extends Instrumentation {
         File root = new File(getTargetContext().getCacheDir(), "bundle-test-" + UUID.randomUUID());
         int code = Activity.RESULT_CANCELED;
         try {
+            result.putString("installed_storage", installedStorage());
             GameImporter.mkdir(root);
+            testDirectMapping(root);
             assets.put("bundled/data01.ykc", "first archive".getBytes(StandardCharsets.UTF_8));
             assets.put("bundled/data02.ykc", "second archive".getBytes(StandardCharsets.UTF_8));
             BundledGame.Bundle bundle = manifest("fixture", "data01.ykc", "data02.ykc");
@@ -173,6 +179,8 @@ public final class BundledGameInstrumentation extends Instrumentation {
             result.putString("summary", "{\"passed\":true,\"bundled_install\":true,\"interrupted_resume\":true,"
                 + "\"unchanged_restart\":true,\"update_preserves_saves\":true,\"checksum_failure_preserves_current\":true,"
                 + "\"thin_cached_reuse\":true,\"thin_fresh_refusal\":true,\"thin_damaged_refusal_preserves_files\":true,"
+                + "\"direct_apk_no_extraction\":true,\"direct_map_refresh\":true,\"direct_failure_preserves_legacy\":true,"
+                + "\"direct_migration_preserves_saves\":true,\"direct_to_legacy_mount_removal\":true,"
                 + "\"xz_extraction\":true,\"xz_truncated_retry\":true,\"native_xz_large_buffers\":true,\"native_xz_tiny_input\":true}");
             code = Activity.RESULT_OK;
         } catch (Throwable error) { result.putString("failure", stage + " - " + error); }
@@ -181,6 +189,161 @@ public final class BundledGameInstrumentation extends Instrumentation {
             catch (IOException error) { result.putString("cleanup_error", error.toString()); }
             finish(code, result);
         }
+    }
+
+    private String installedStorage() {
+        JSONObject storage = new JSONObject();
+        try {
+            String name = getTargetContext().getPackageName();
+            if (getTargetContext().getApplicationInfo().uid != Process.myUid())
+                throw new IOException("Instrumentation is not running as the target package owner");
+            StorageStatsManager manager = getTargetContext().getSystemService(StorageStatsManager.class);
+            if (manager == null) throw new IOException("StorageStatsManager is unavailable");
+            StorageStats stats = manager.queryStatsForPackage(StorageManager.UUID_DEFAULT, name, Process.myUserHandle());
+            storage.put("available", true).put("package", name).put("appBytes", stats.getAppBytes())
+                .put("dataBytes", stats.getDataBytes()).put("cacheBytes", stats.getCacheBytes());
+        } catch (Exception error) {
+            try { storage.put("available", false).put("error", error.toString()); }
+            catch (Exception ignored) { /* An observation must not change the migration regression result. */ }
+        }
+        return storage.toString();
+    }
+
+    private void testDirectMapping(File root) throws Exception {
+        stage = "direct_apk_mapping_without_extraction";
+        byte[] originalFirst = "first legacy archive".getBytes(StandardCharsets.UTF_8);
+        byte[] originalSecond = "second legacy archive".getBytes(StandardCharsets.UTF_8);
+        byte[] encodedFirst = new byte[16], encodedSecond = new byte[20];
+        byte[] metadataFirst = new byte[8], metadataSecond = new byte[12];
+        Arrays.fill(encodedFirst, (byte) 12); Arrays.fill(encodedSecond, (byte) 34);
+        File firstApk = new File(root, "base-first.apk"), nextApk = new File(root, "base-next.apk");
+        Files.write(firstApk.toPath(), new byte[160]); Files.write(nextApk.toPath(), new byte[300]);
+        JSONArray entries = new JSONArray()
+            .put(entry("data01.ykc", "bundled/data01.ykc.ykb", originalFirst).put("encoding", "apk-blocks")
+                .put("encodedSize", encodedFirst.length).put("encodedSha256", sha256(encodedFirst))
+                .put("metadataAsset", "bundled/data01.ykc.yki").put("metadataSize", metadataFirst.length).put("metadataSha256", sha256(metadataFirst)))
+            .put(entry("data02.ykc", "bundled/data02.ykc.ykb", originalSecond).put("encoding", "apk-blocks")
+                .put("encodedSize", encodedSecond.length).put("encodedSha256", sha256(encodedSecond))
+                .put("metadataAsset", "bundled/data02.ykc.yki").put("metadataSize", metadataSecond.length).put("metadataSha256", sha256(metadataSecond)));
+        JSONObject descriptor = new JSONObject().put("id", "direct-fixture").put("name", "按需资源测试")
+            .put("storage", "apk-blocks").put("files", entries);
+        BundledGame.Bundle bundle = new BundledGame.Bundle(descriptor.toString());
+        File directory = new File(root, "game-bundled-direct-fixture");
+        GameImporter.mkdir(new File(directory, "Save"));
+        File first = new File(directory, "data01.ykc"), second = new File(directory, "data02.ykc");
+        Files.write(first.toPath(), originalFirst); Files.write(second.toPath(), originalSecond);
+        File save = new File(directory, "Save/savedata.002"), system = new File(directory, "Save/System.dat"), already = new File(directory, "Save/Already.dat");
+        byte[] savedBytes = new byte[]{9, 7, 5, 3, 1};
+        Files.write(save.toPath(), savedBytes); Files.write(system.toPath(), savedBytes); Files.write(already.toPath(), savedBytes);
+        ApkResources.Locator firstLocation = path -> path.endsWith(".yki")
+            ? new ApkResources.Range(path.contains("data01") ? 64 : 128, path.contains("data01") ? metadataFirst.length : metadataSecond.length)
+            : new ApkResources.Range(path.contains("data01") ? 32 : 96, path.contains("data01") ? encodedFirst.length : encodedSecond.length);
+        require(ApkResources.prepare(firstLocation, firstApk, bundle, root, progress).equals(directory), "direct mount changed Save directory");
+        File mappingFile = new File(directory, ApkResources.MANIFEST);
+        JSONObject mapping = new JSONObject(new String(Files.readAllBytes(mappingFile.toPath()), StandardCharsets.UTF_8));
+        require(mapping.getInt("version") == 1 && mapping.getString("apk").equals(firstApk.getCanonicalPath()), "direct mount points to the wrong APK");
+        require(mapping.getJSONArray("files").length() == 2
+            && mapping.getJSONArray("files").getJSONObject(0).getLong("offset") == 32
+            && mapping.getJSONArray("files").getJSONObject(0).getLong("metadataOffset") == 64
+            && mapping.getJSONArray("files").getJSONObject(0).getLong("metadataLength") == metadataFirst.length
+            && mapping.getJSONArray("files").getJSONObject(0).getString("metadataSha256").equals(sha256(metadataFirst))
+            && mapping.getJSONArray("files").getJSONObject(0).getLong("size") == originalFirst.length
+            && mapping.getJSONArray("files").getJSONObject(0).getString("sha256").equals(sha256(originalFirst)), "direct mount changed archive identity or range");
+        assertBytes(first, originalFirst); assertBytes(second, originalSecond); assertBytes(save, savedBytes);
+        require(!new File(directory, "data01.ykc.ykb").exists(), "direct mount copied the container into user data");
+
+        stage = "direct_apk_failed_native_open_keeps_legacy";
+        boolean failed = false;
+        long rejected = 0;
+        try { rejected = NativeBridge.create(directory.getAbsolutePath(), save.getParent(), new File(root, "direct-audio").getAbsolutePath()); }
+        catch (RuntimeException expected) { failed = true; }
+        finally { if (rejected != 0) NativeBridge.destroy(rejected); }
+        require(failed, "invalid compressed backend unexpectedly opened");
+        assertBytes(first, originalFirst); assertBytes(second, originalSecond); assertBytes(save, savedBytes);
+
+        stage = "direct_mapping_refresh_after_apk_upgrade";
+        ApkResources.Locator nextLocation = path -> path.endsWith(".yki")
+            ? new ApkResources.Range(path.contains("data01") ? 160 : 232, path.contains("data01") ? metadataFirst.length : metadataSecond.length)
+            : new ApkResources.Range(path.contains("data01") ? 128 : 200, path.contains("data01") ? encodedFirst.length : encodedSecond.length);
+        ApkResources.prepare(nextLocation, nextApk, bundle, root, progress);
+        byte[] refreshed = Files.readAllBytes(mappingFile.toPath());
+        mapping = new JSONObject(new String(refreshed, StandardCharsets.UTF_8));
+        require(mapping.getString("apk").equals(nextApk.getCanonicalPath())
+            && mapping.getJSONArray("files").getJSONObject(0).getLong("offset") == 128
+            && mapping.getJSONArray("files").getJSONObject(0).getLong("metadataOffset") == 160, "upgrade reused the old installed APK path or offset");
+
+        stage = "direct_range_failure_preserves_mapping_and_files";
+        failed = false;
+        try {
+            ApkResources.prepare(path -> path.equals("bundled/data02.ykc.ykb") ? new ApkResources.Range(152, 20) : firstLocation.locate(path),
+                firstApk, bundle, root, progress);
+        } catch (IOException expected) { failed = true; }
+        require(failed, "out-of-file APK range was accepted");
+        assertBytes(mappingFile, refreshed); assertBytes(first, originalFirst); assertBytes(second, originalSecond); assertBytes(save, savedBytes);
+        failed = false;
+        try { ApkResources.prepare(path -> path.equals("bundled/data02.ykc.ykb") ? new ApkResources.Range(32, 20) : firstLocation.locate(path), firstApk, bundle, root, progress); }
+        catch (IOException expected) { failed = true; }
+        require(failed, "overlapping APK ranges were accepted");
+        assertBytes(mappingFile, refreshed);
+
+        stage = "direct_metadata_failure_preserves_mapping_and_files";
+        failed = false;
+        try { ApkResources.prepare(path -> path.equals("bundled/data02.ykc.yki") ? new ApkResources.Range(155, 12) : firstLocation.locate(path), firstApk, bundle, root, progress); }
+        catch (IOException expected) { failed = true; }
+        require(failed, "out-of-file APK metadata range was accepted");
+        assertBytes(mappingFile, refreshed); assertBytes(first, originalFirst); assertBytes(second, originalSecond); assertBytes(save, savedBytes);
+        JSONObject oversized = new JSONObject(descriptor.toString());
+        oversized.getJSONArray("files").getJSONObject(0).put("metadataSize", 16 * 1024 * 1024 + 1);
+        failed = false;
+        try { new BundledGame.Bundle(oversized.toString()); }
+        catch (IOException expected) { failed = true; }
+        require(failed, "oversized APK metadata was accepted");
+        assertBytes(mappingFile, refreshed); assertBytes(first, originalFirst); assertBytes(save, savedBytes);
+
+        stage = "direct_cancellation_preserves_mapping";
+        failed = false;
+        try {
+            ApkResources.prepare(path -> { cancelled = true; return firstLocation.locate(path); }, firstApk, bundle, root, progress);
+        } catch (IOException expected) { failed = true; }
+        finally { cancelled = false; }
+        require(failed, "cancelled mount unexpectedly succeeded");
+        assertBytes(mappingFile, refreshed); assertBytes(first, originalFirst); assertBytes(save, savedBytes);
+
+        stage = "direct_migration_removes_only_manifest_resources";
+        File unrelated = new File(directory, "data03.ykc"), protectedFile = new File(root, "protected-game-file");
+        Files.write(unrelated.toPath(), savedBytes); Files.write(protectedFile.toPath(), savedBytes);
+        File linkedPartial = new File(directory, ".data01.ykc.part"), partial = new File(directory, ".data02.ykc.part");
+        Files.createSymbolicLink(linkedPartial.toPath(), protectedFile.toPath());
+        Files.write(partial.toPath(), new byte[]{1, 2, 3});
+        long removed = BundledGame.finishDirectMigration(bundle, directory);
+        require(removed == originalFirst.length + originalSecond.length + 3 && !first.exists() && !second.exists() && !partial.exists(),
+            "validated migration did not reclaim only the old archive bytes");
+        require(Files.isSymbolicLink(linkedPartial.toPath()), "migration followed or removed a non-regular resource link");
+        assertBytes(protectedFile, savedBytes); assertBytes(unrelated, savedBytes);
+        assertBytes(save, savedBytes); assertBytes(system, savedBytes); assertBytes(already, savedBytes);
+
+        stage = "direct_fresh_install_has_no_expanded_archives";
+        File fresh = new File(root, "direct-fresh");
+        File direct = ApkResources.prepare(nextLocation, nextApk, bundle, fresh, progress);
+        require(!new File(direct, "data01.ykc").exists() && !new File(direct, "data02.ykc").exists(), "new direct install created expanded game archives");
+        require(new File(direct, ApkResources.MANIFEST).length() < 4096, "direct mount unexpectedly materialized a large user-data file");
+
+        stage = "legacy_full_bundle_replaces_stale_direct_mount";
+        Map<String, byte[]> legacy = new HashMap<>();
+        legacy.put("bundled/data01.ykc", originalFirst); legacy.put("bundled/data02.ykc", originalSecond);
+        BundledGame.Bundle raw = new BundledGame.Bundle(new JSONObject().put("id", "direct-fixture").put("name", "旧版资源")
+            .put("files", new JSONArray().put(entry("data01.ykc", "bundled/data01.ykc", originalFirst))
+                .put(entry("data02.ykc", "bundled/data02.ykc", originalSecond))).toString());
+        BundledGame.prepare(path -> new ByteArrayInputStream(legacy.get(path)), raw, root, progress);
+        require(!mappingFile.exists(), "legacy resources were prepared but a stale direct mount still overrides them");
+        assertBytes(first, originalFirst); assertBytes(second, originalSecond);
+        assertBytes(save, savedBytes); assertBytes(system, savedBytes); assertBytes(already, savedBytes); assertBytes(protectedFile, savedBytes);
+    }
+
+    private static String sha256(byte[] bytes) throws Exception {
+        StringBuilder value = new StringBuilder();
+        for (byte item : MessageDigest.getInstance("SHA-256").digest(bytes)) value.append(String.format(Locale.ROOT, "%02x", item & 255));
+        return value.toString();
     }
 
     private void testPreparedOnly(File root) throws Exception {

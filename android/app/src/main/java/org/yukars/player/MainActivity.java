@@ -164,13 +164,13 @@ public final class MainActivity extends Activity {
         progress("正在检查随包游戏资源");
         try {
             BundledGame.Bundle bundle = BundledGame.read(getAssets());
-            File directory = BundledGame.prepare(getAssets(), bundle, getFilesDir(), new GameImporter.Progress() {
+            File directory = BundledGame.prepare(getAssets(), getApplicationInfo().sourceDir, bundle, getFilesDir(), new GameImporter.Progress() {
                 public void update(String text) { progress(text); }
                 public boolean cancelled() { return destroyed; }
             });
             if (destroyed) return;
             preferences.edit().putString("label." + directory.getName(), bundle.name).apply();
-            openGame(directory);
+            openGame(directory, bundle);
         } catch (Exception error) { showError(error); }
         finally { busy = false; gameView.postInvalidate(); }
     }
@@ -220,6 +220,10 @@ public final class MainActivity extends Activity {
     };
 
     private void openGame(File directory) {
+        openGame(directory, null);
+    }
+
+    private void openGame(File directory, BundledGame.Bundle bundle) {
         busy = true;
         progress("正在读取游戏资源");
         long candidate = 0;
@@ -234,6 +238,8 @@ public final class MainActivity extends Activity {
             boolean dousei = NativeBridge.isDousei(candidate);
             OriginalAssets originalAssets = dousei ? OriginalAssets.loadDousei(candidate) : OriginalAssets.load(candidate);
             FdOriginalFrontend originalFrontend = dousei ? FdOriginalFrontend.load(candidate) : null;
+            // Do not discard the old expanded copy until the packed backend and original UI loaded.
+            if (bundle != null) BundledGame.finishDirectMigration(bundle, directory);
             if (session != 0) NativeBridge.destroy(session);
             audio.close();
             session = candidate;

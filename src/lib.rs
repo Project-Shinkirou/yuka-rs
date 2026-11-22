@@ -3,6 +3,7 @@
 mod android;
 #[cfg(any(target_os = "android", test))]
 mod android_bundle;
+mod apk_blocks;
 pub mod archive;
 pub mod desktop;
 pub mod graphics;

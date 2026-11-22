@@ -6,6 +6,21 @@
 项目位置为 `E:\llvm-agent\yuka-rs`。真实样本为用户提供的《情侣热恋中》及其 FD《同居情侣热恋中》汉化版。
 格式和 VM 位于 library crate，桌面宿主使用 minifb、fontdue、image 和 rodio。
 
+## 本体与 FD 的低占用 APK 0.3.0
+
+`bin/Loverable-Yuka-Rs-0.3.0.apk` 和 `bin/Dousei-Loverable-Yuka-Rs-0.3.0.apk`
+将原游戏资源按块压缩后直接从已安装 APK 读取，首次启动不再完整解压到用户数据目录。
+两款游戏沿用原包名、签名、存档目录及 PC 二进制存档格式。覆盖安装后启动至标题页，
+引擎和原版 UI 验证成功才回收旧版解压出的资源，保留 Save。
+完整 APK 本体约 3.49 GB、FD 约 3.44 GB，已包含游戏资源及视频。运行时只增加存档、设置和少量缓存，
+不再另外保留 4.4/4.1 GB 的原始资源副本。安装器仍需要临时安装空间；安装后保留的下载文件另占空间。
+
+后续更新使用对应的完整 APK；此模式不支持旧的 `-ThinUpdate`。打包时在原有
+`prepare-game.py` 命令中添加 `--storage apk-blocks`，构建命令保持相同。
+资源格式、缓存上限和迁移边界见 [Android 存储说明](docs/android-storage.md)，
+实际安装与存档回归记录见 [Android 测试记录](android/TESTING.md)。
+下方 0.2.x 的完整解包与安装包记录为旧版历史行为。
+
 ## 《同居情侣热恋中》FD 安卓版
 
 `bin/Dousei-Loverable-Yuka-Rs-0.2.9.apk` 是用户提供的汉化 FD 资源与 Yuka-Rs 运行时的完整安装包。

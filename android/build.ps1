@@ -51,6 +51,13 @@ if ($bundled) {
     if (@($bundle.files).Count -eq 0 -or [string]::IsNullOrWhiteSpace($bundle.name)) {
         throw 'Invalid game bundle manifest'
     }
+    $bundleStorage = if ($bundle.storage) { [string]$bundle.storage } else { 'xz' }
+    if ($bundleStorage -cne 'xz' -and $bundleStorage -cne 'apk-blocks') {
+        throw 'Unsupported game bundle storage format'
+    }
+    if ($ThinUpdate -and $bundleStorage -ceq 'apk-blocks') {
+        throw 'APK block resources require a full APK; the previously installed APK cannot be retained as update data.'
+    }
 }
 $output = if ([string]::IsNullOrWhiteSpace($OutputDirectory)) { Join-Path (Get-YukaAndroidWorkRoot $project) $outputName } else { [IO.Path]::GetFullPath($OutputDirectory, $project) }
 if ($CheckTools) {
@@ -111,8 +118,30 @@ if ($bundled) {
         throw 'A full APK requires a full bundle descriptor, not a thin-update descriptor'
     }
     $bundleFiles += [PSCustomObject]@{Source=$bundleJson; Entry='assets/bundled-game.json'; Compression=[IO.Compression.CompressionLevel]::Optimal}
+    $metadataBytes = 0L
     foreach ($file in $bundle.files) {
-        if ($file.asset -notmatch '^bundled/data[0-9]+\.ykc\.xz$' -or $file.encoding -ne 'xz') { throw 'Bundle assets must be XZ-encoded YKC archives' }
+        if ($bundleStorage -ceq 'apk-blocks') {
+            if ($file.name -cnotmatch '^data[0-9]+\.ykc$' -or $file.encoding -cne 'apk-blocks' -or
+                    $file.asset -cne ('bundled/' + $file.name + '.ykb')) {
+                throw 'APK block assets must be matching bundled/dataNN.ykc.ykb containers'
+            }
+            if ($file.metadataAsset -cne ('bundled/' + $file.name + '.yki') -or
+                    $file.metadataSize -lt 32 -or $file.metadataSize -gt 16MB -or
+                    $file.metadataSha256 -cnotmatch '^[0-9a-f]{64}$') {
+                throw 'APK block archives require a bounded original YKC index sidecar'
+            }
+            $metadataSource = Join-Path $BundleDirectory $file.metadataAsset
+            if ((Get-Item -LiteralPath $metadataSource).Length -ne $file.metadataSize) {
+                throw "Bundle metadata length mismatch $metadataSource"
+            }
+            if ((Get-FileHash -LiteralPath $metadataSource -Algorithm SHA256).Hash -ine $file.metadataSha256) {
+                throw "Bundle metadata checksum mismatch $metadataSource"
+            }
+            $metadataBytes += [long]$file.metadataSize
+            $bundleFiles += [PSCustomObject]@{Source=$metadataSource; Entry=('assets/' + $file.metadataAsset); Compression=[IO.Compression.CompressionLevel]::NoCompression}
+        } elseif ($file.asset -notmatch '^bundled/data[0-9]+\.ykc\.xz$' -or $file.encoding -cne 'xz') {
+            throw 'Bundle assets must be XZ-encoded YKC archives'
+        }
         if ($ThinUpdate) { continue }
         $source = Join-Path $BundleDirectory $file.asset
         if ((Get-Item -LiteralPath $source).Length -ne $file.encodedSize) { throw "Bundle length mismatch $source" }
@@ -138,7 +167,7 @@ if ($bundled) {
             $movieBytes += [long]$movie.encodedSize
         }
     }
-    $payloadBytes = $movieBytes
+    $payloadBytes = $movieBytes + $metadataBytes
     if (-not $ThinUpdate) { $payloadBytes += ($bundle.files | Measure-Object -Property encodedSize -Sum).Sum }
     if ($payloadBytes -gt 0xffffffffL - 32MB) { throw 'Compressed game exceeds the ZIP32 APK size budget' }
     [xml]$manifestXml = Get-Content -LiteralPath $manifest -Raw -Encoding UTF8
