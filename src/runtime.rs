@@ -16,6 +16,7 @@ use std::{
 
 pub const DEFAULT_SCRIPT: &str = "yks\\story\\common\\PROLOGUE1.YKS";
 pub const PLAY_SCRIPT: &str = "yks\\root\\root_Common.yks";
+pub const LOVEDERE_SCRIPT: &str = "yks\\common\\common.yks";
 /// Character order from Dousei's select01/select02 scripts.
 pub const DOUSEI_ROUTES: [&str; 5] = [
     "yks\\root\\root_kaho.yks",
@@ -27,6 +28,7 @@ pub const DOUSEI_ROUTES: [&str; 5] = [
 
 mod extras;
 mod graphics_host;
+mod lovedere;
 mod movie;
 mod native_globals;
 mod native_persistence;
@@ -34,11 +36,13 @@ mod native_thumbnail;
 mod persistence;
 mod playback;
 mod settings;
+mod text_overlay;
 mod ui;
 use graphics_host::GraphicsEffects;
 pub use movie::MovieRequest;
 pub use playback::{DialogueEntry, PlaybackMode};
 pub use settings::{PlayerName, Settings};
+pub use text_overlay::TextOverlay;
 pub use ui::SaveInfo;
 
 struct Activation {
@@ -62,9 +66,250 @@ struct Scroll {
     start: Instant,
     duration: Duration,
 }
+
+impl Scroll {
+    fn from_arguments(slot: i32, from: (i32, i32), args: &[Value], start: Instant) -> Result<Self> {
+        let interval = int(args, 1)?;
+        let (to, duration) = match args.len() {
+            4 => ((int(args, 2)?, int(args, 3)?), duration(interval)),
+            5 => {
+                // LoveDere.exe 0x42f111 normalizes (target-current), then
+                // multiplies by abs(arg2)/arg1 pixels per millisecond.
+                // Four arguments instead divide the full delta by arg1.
+                let to = (int(args, 3)?, int(args, 4)?);
+                let distance = (f64::from(to.0) - f64::from(from.0))
+                    .hypot(f64::from(to.1) - f64::from(from.1));
+                let speed = i64::from(int(args, 2)?).abs();
+                let duration = if interval <= 0 || distance == 0.0 {
+                    Duration::ZERO
+                } else if speed == 0 {
+                    return Err("GraphicScroll has zero speed for a nonzero distance".into());
+                } else {
+                    Duration::from_secs_f64(distance * f64::from(interval) / speed as f64 / 1000.0)
+                };
+                (to, duration)
+            }
+            _ => return Err("GraphicScroll requires four or five verified arguments".into()),
+        };
+        Ok(Self {
+            slot,
+            from,
+            to,
+            start,
+            duration,
+        })
+    }
+
+    fn position_at(&self, now: Instant) -> (i32, i32) {
+        let fraction = (now.saturating_duration_since(self.start).as_secs_f32()
+            / self.duration.as_secs_f32().max(0.001))
+        .min(1.0);
+        (
+            (self.from.0 as f32 + (self.to.0 - self.from.0) as f32 * fraction) as i32,
+            (self.from.1 as f32 + (self.to.1 - self.from.1) as f32 * fraction) as i32,
+        )
+    }
+}
 struct Fade {
     start: Instant,
     duration: Duration,
+}
+
+#[cfg(test)]
+mod scroll_tests {
+    use super::*;
+
+    #[test]
+    fn graphic_scroll_distinguishes_duration_from_distance_based_speed() -> Result<()> {
+        let make = |from, args: &[i32]| {
+            Scroll::from_arguments(
+                0,
+                from,
+                &args.iter().copied().map(Value::Integer).collect::<Vec<_>>(),
+                Instant::now(),
+            )
+        };
+        let ordinary = make((10, 20), &[0, 2000, -160, -60])?;
+        assert_eq!(ordinary.to, (-160, -60));
+        assert_eq!(ordinary.duration, Duration::from_millis(2000));
+        // Original KO_AF_04 @785, from (0,0): speed 100px per 1000ms,
+        // not a request to move to (100,-160) in 1000ms.
+        let original = make((0, 0), &[0, 1000, 100, -160, -60])?;
+        assert_eq!(original.to, (-160, -60));
+        assert!((original.duration.as_secs_f64() - 1.708800749).abs() < 1e-9);
+        let horizontal = make((30, 10), &[0, 2000, 50, -20, 10])?;
+        assert_eq!(horizontal.duration, Duration::from_secs(2));
+        let negative_speed = make((30, 10), &[0, 2000, -50, -20, 10])?;
+        assert_eq!(negative_speed.duration, horizontal.duration);
+        assert_eq!(
+            horizontal.position_at(horizontal.start + Duration::from_secs(1)),
+            (5, 10)
+        );
+        assert_eq!(
+            horizontal.position_at(horizontal.start + Duration::from_secs(3)),
+            (-20, 10)
+        );
+        assert_eq!(
+            make((30, 10), &[0, 1000, 100, 30, 10])?.duration,
+            Duration::ZERO
+        );
+        assert_eq!(
+            make((30, 10), &[0, 0, 100, -20, 10])?.duration,
+            Duration::ZERO
+        );
+        assert!(make((0, 0), &[0, 1000, 0, 10, 10]).is_err());
+        assert!(make((0, 0), &[0, 1000, 10, 10, 10, 1]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires supplied LoveDere through YUKA_TEST_LOVEDERE"]
+    fn lovedere_real_runtime_uses_five_argument_scroll_target_and_speed() -> Result<()> {
+        let directory = PathBuf::from(std::env::var("YUKA_TEST_LOVEDERE")?);
+        let mut runtime = Runtime::new_unstarted(
+            &directory,
+            LOVEDERE_SCRIPT,
+            TextEncoding::ShiftJis,
+            false,
+            true,
+            0,
+        )?;
+        runtime.host(
+            "GraphicLoad",
+            &[
+                Value::Integer(0),
+                text_value_encoded("ykg\\system\\black.ykg", TextEncoding::ShiftJis),
+                Value::Integer(0),
+                Value::Integer(0),
+            ],
+        )?;
+        let args: Vec<_> = [0, 1000, 100, 300, 400]
+            .into_iter()
+            .map(Value::Integer)
+            .collect();
+        runtime.host("GraphicScroll", &args)?;
+        assert_eq!(runtime.scrolls.len(), 1);
+        let scroll = &runtime.scrolls[0];
+        assert_eq!(scroll.to, (300, 400));
+        assert_eq!(scroll.duration, Duration::from_secs(5));
+        assert_eq!(
+            scroll.position_at(scroll.start + Duration::from_secs(1)),
+            (60, 80)
+        );
+        runtime.host("GraphicScrollWait", &[Value::Integer(0)])?;
+        assert!(
+            matches!(runtime.waiting, Waiting::Timer(deadline) if deadline == runtime.scrolls[0].start + Duration::from_secs(5))
+        );
+        runtime.fast = true;
+        runtime.host("GraphicScroll", &args)?;
+        assert!(runtime.scrolls.is_empty());
+        assert_eq!(
+            (runtime.scene.layers[&0].x, runtime.scene.layers[&0].y),
+            (300, 400)
+        );
+        // Preserve the original four-argument duration contract.
+        runtime.fast = false;
+        let args: Vec<_> = [0, 750, -20, -30].into_iter().map(Value::Integer).collect();
+        runtime.host("GraphicScroll", &args)?;
+        assert_eq!(runtime.scrolls[0].to, (-20, -30));
+        assert_eq!(runtime.scrolls[0].duration, Duration::from_millis(750));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires supplied LoveDere through YUKA_TEST_LOVEDERE"]
+    fn lovedere_message_effect_positions_survive_native_and_json_reload() -> Result<()> {
+        let game = PathBuf::from(std::env::var("YUKA_TEST_LOVEDERE")?);
+        let output = std::env::temp_dir().join(format!(
+            "yuka-lovedere-msg-position-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        std::fs::create_dir(&output)?;
+        let mut runtime = Runtime::new_native(
+            &game,
+            LOVEDERE_SCRIPT,
+            TextEncoding::ShiftJis,
+            true,
+            true,
+            0,
+            output.clone(),
+        )?;
+        let check = |runtime: &Runtime, window: (i32, i32), speaker: (i32, i32)| {
+            assert_eq!(
+                runtime.scene.dialogue_offset,
+                (window.0 - 66, window.1 - 424)
+            );
+            assert_eq!(runtime.scene.speaker_offset, (speaker.0, speaker.1 - 442));
+            assert_eq!(
+                (runtime.scene.layers[&11].x, runtime.scene.layers[&11].y),
+                window
+            );
+            assert_eq!(
+                (runtime.scene.layers[&14].x, runtime.scene.layers[&14].y),
+                speaker
+            );
+            // The separate upper-right menu handle does not move with the window.
+            assert_eq!(
+                (runtime.scene.layers[&10].x, runtime.scene.layers[&10].y),
+                (770, 0)
+            );
+        };
+        for (index, (window, speaker)) in [
+            ((-30, 408), (-17, 411)),
+            ((0, 438), (13, 441)),
+            ((30, 378), (43, 381)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            runtime.host(
+                "GraphicMove",
+                &[
+                    Value::Integer(11),
+                    Value::Integer(window.0),
+                    Value::Integer(window.1),
+                ],
+            )?;
+            runtime.host(
+                "GraphicMove",
+                &[
+                    Value::Integer(14),
+                    Value::Integer(speaker.0),
+                    Value::Integer(speaker.1),
+                ],
+            )?;
+            check(&runtime, window, speaker);
+            let native = output.join(format!("savedata.{:03}", index + 2));
+            runtime.save_native(&native)?;
+            runtime.host(
+                "GraphicMove",
+                &[Value::Integer(11), Value::Integer(0), Value::Integer(408)],
+            )?;
+            runtime.host(
+                "GraphicMove",
+                &[Value::Integer(14), Value::Integer(13), Value::Integer(411)],
+            )?;
+            runtime.load_native(&native)?;
+            check(&runtime, window, speaker);
+            let json = output.join(format!("position-{index}.json"));
+            runtime.save(&json)?;
+            runtime.host(
+                "GraphicMove",
+                &[Value::Integer(11), Value::Integer(0), Value::Integer(408)],
+            )?;
+            runtime.host(
+                "GraphicMove",
+                &[Value::Integer(14), Value::Integer(13), Value::Integer(411)],
+            )?;
+            runtime.load(&json)?;
+            check(&runtime, window, speaker);
+        }
+        std::fs::remove_dir_all(output)?;
+        Ok(())
+    }
 }
 
 #[derive(Serialize)]
@@ -106,6 +351,8 @@ pub struct Runtime {
     muted: bool,
     paused_at: Option<Instant>,
     layer_sources: BTreeMap<i32, String>,
+    layer_masks: BTreeMap<i32, String>,
+    menu_areas: BTreeMap<String, Vec<Value>>,
     chapter: String,
     window_title: String,
     page_voice_paths: String,
@@ -124,6 +371,8 @@ pub struct Runtime {
     movie_volume: i32,
     keywait_icon: bool,
     submenu_enabled: bool,
+    keywait_functions: i32,
+    text_overlays: BTreeMap<i32, TextOverlay>,
 }
 
 fn int(arguments: &[Value], index: usize) -> Result<i32> {
@@ -142,9 +391,17 @@ fn duration(value: i32) -> Duration {
     Duration::from_millis(value.max(0) as u64)
 }
 fn text_value(text: &str) -> Value {
+    text_value_encoded(text, TextEncoding::Gbk)
+}
+fn text_value_encoded(text: &str, encoding: TextEncoding) -> Value {
+    let bytes = match encoding {
+        TextEncoding::Gbk => encoding_rs::GBK.encode(text).0.into_owned(),
+        TextEncoding::ShiftJis => encoding_rs::SHIFT_JIS.encode(text).0.into_owned(),
+        TextEncoding::Utf8 => text.as_bytes().to_vec(),
+    };
     Value::String(Text {
         text: text.to_string(),
-        bytes: encoding_rs::GBK.encode(text).0.into_owned(),
+        bytes,
         had_errors: false,
     })
 }
@@ -192,24 +449,33 @@ impl Runtime {
         let mut resources = Resources::open(directory, encoding)?;
         let mut vm = Vm::new_owned(resources.script(entry)?);
         vm.initialize_default_banks();
-        // The demo enters the ordinary story directly, with the game's default protagonist name.
-        for (id, name) in [(20, "爱泽"), (21, "晴树"), (22, "爱泽晴树")] {
+        // Entering story directly still needs the original protagonist defaults.
+        let lovedere = resources.contains(LOVEDERE_SCRIPT);
+        let names = if lovedere {
+            [(19, "主人"), (20, "公"), (21, "主人公")]
+        } else {
+            [(20, "爱泽"), (21, "晴树"), (22, "爱泽晴树")]
+        };
+        for (id, name) in names {
             vm.set_variable(
                 Slot::StringVariable {
                     bank: "String".into(),
                     id,
                 },
-                text_value(name),
+                text_value_encoded(name, encoding),
             )?;
             vm.set_variable(
                 Slot::StringVariable {
                     bank: "GlobalString".into(),
                     id,
                 },
-                text_value(name),
+                text_value_encoded(name, encoding),
             )?;
         }
         let mut sound = Sound::new(muted);
+        if lovedere {
+            lovedere::configure_sound(&mut sound)?;
+        }
         if !resources.contains(PLAY_SCRIPT)
             && DOUSEI_ROUTES.iter().all(|route| resources.contains(route))
         {
@@ -242,6 +508,8 @@ impl Runtime {
             muted,
             paused_at: None,
             layer_sources: BTreeMap::new(),
+            layer_masks: BTreeMap::new(),
+            menu_areas: BTreeMap::new(),
             chapter: String::new(),
             window_title: "Yuka RS".into(),
             page_voice_paths: String::new(),
@@ -264,9 +532,14 @@ impl Runtime {
             movie_volume: 1000,
             keywait_icon: true,
             submenu_enabled: true,
+            keywait_functions: text_overlay::DEFAULT_KEYWAIT_FUNCTIONS,
+            text_overlays: BTreeMap::new(),
         };
         runtime.initialize_options()?;
         runtime.initialize_player_name()?;
+        if lovedere {
+            runtime.initialize_lovedere_metadata()?;
+        }
         Ok(runtime)
     }
 
@@ -341,12 +614,8 @@ impl Runtime {
         let now = Instant::now();
         let mut changed = self.effects.tick(&mut self.scene);
         for scroll in &self.scrolls {
-            let t = (now.duration_since(scroll.start).as_secs_f32()
-                / scroll.duration.as_secs_f32().max(0.001))
-            .min(1.0);
             if let Some(layer) = self.scene.layers.get_mut(&scroll.slot) {
-                layer.x = (scroll.from.0 as f32 + (scroll.to.0 - scroll.from.0) as f32 * t) as i32;
-                layer.y = (scroll.from.1 as f32 + (scroll.to.1 - scroll.from.1) as f32 * t) as i32;
+                (layer.x, layer.y) = scroll.position_at(now);
                 changed = true;
             }
         }
@@ -543,6 +812,12 @@ impl Runtime {
                             )
                         })?;
                         self.stack.last_mut().unwrap().vm.resume_host(result)?;
+                        if function == "TimerGet" {
+                            // Credit scripts poll the native millisecond clock in a
+                            // tight loop. Yield to the media/UI host between polls.
+                            self.waiting =
+                                Waiting::Timer(Instant::now() + Duration::from_millis(1));
+                        }
                     }
                 }
                 _ => {}
@@ -579,6 +854,9 @@ impl Runtime {
     }
 
     fn host(&mut self, function: &str, args: &[Value]) -> Result<Option<Value>> {
+        if self.popup_text_command(function, args)? {
+            return Ok(None);
+        }
         let fast = self.fast_execution();
         let graphics_fast = fast || self.global_flag(10) == 2;
         if self.effects.handle(
@@ -589,9 +867,34 @@ impl Runtime {
             &mut self.layer_sources,
             graphics_fast,
         )? {
+            if function == "GraphicFilter" {
+                self.layer_masks.remove(&int(args, 0)?);
+            }
             return Ok(None);
         }
         match function {
+            "KeyWaitFunctionGet" if self.is_lovedere() => {
+                if !args.is_empty() {
+                    self.keywait_functions = int(args, 0)?;
+                }
+                return Ok(Some(Value::Integer(self.keywait_functions)));
+            }
+            "KeyWaitFunctionSet" if self.is_lovedere() => self.keywait_functions = int(args, 0)?,
+            "AreaSetWindowErase"
+            | "AreaSetAlreadySkip"
+            | "AreaSetSkip"
+            | "AreaSetAutoMode"
+            | "AreaSetHistoryMode"
+            | "AreaSetMouseLeftScript"
+            | "AreaSetIndicate"
+                if self.is_lovedere() =>
+            {
+                // These are original UI registrations, not story control flow.
+                // Platform hosts execute the corresponding original menu actions.
+                let id = int(args, 0)?;
+                self.menu_areas
+                    .insert(format!("{function}:{id}"), args.to_vec());
+            }
             "Index" => self.chapter = string(args, 0)?.to_owned(),
             "WindowNameSet" => {
                 self.window_title = string(args, 0)?.to_owned();
@@ -604,11 +907,19 @@ impl Runtime {
                 self.autosave_requested = Some(slot);
             }
             "TextSpeedSet" => self.set_global_flag(4, int(args, 0)?.clamp(0, 66))?,
-            "AutoSpeedSet" => self.set_global_flag(5, int(args, 0)?.clamp(0, 6600))?,
+            "AutoSpeedSet" => self.set_global_flag(
+                5,
+                int(args, 0)?.clamp(0, if self.is_lovedere() { 7200 } else { 6600 }),
+            )?,
             "SoundGroupSet" => self
                 .sound
                 .group_set(int(args, 0)?, int(args, 1)?, int(args, 2)?)?,
             "SoundGroupVolumeSet" => self.sound.group_volume(int(args, 0)?, int(args, 1)?),
+            "SoundGroupVolumeGet" => {
+                return Ok(Some(Value::Integer(
+                    self.sound.group_volume_get(int(args, 0)?)?,
+                )));
+            }
             "SoundAutoVolumeSet" => {
                 let enabled = int(args, 0)? != 0;
                 self.set_global_flag(19, i32::from(enabled))?;
@@ -656,6 +967,22 @@ impl Runtime {
             "SakuraEffect" if args.is_empty() => {}
             "TimerStart" => {
                 self.timers.insert(int(args, 0)?, Instant::now());
+            }
+            "TimerGet" => {
+                // LoveDere 0x431960: an invalid/unstarted timer returns zero;
+                // valid IDs 0..15 return the wrapping millisecond tick delta.
+                let id = int(args, 0)?;
+                let elapsed = if (0..16).contains(&id) {
+                    self.timers.get(&id).map_or(0, |start| {
+                        self.paused_at
+                            .unwrap_or_else(Instant::now)
+                            .saturating_duration_since(*start)
+                            .as_millis() as u32
+                    })
+                } else {
+                    0
+                };
+                return Ok(Some(Value::Integer(elapsed as i32)));
             }
             "TimerWait" => {
                 let id = int(args, 0)?;
@@ -722,11 +1049,25 @@ impl Runtime {
                         } else {
                             None
                         };
-                        (mask, coordinates)
+                        (
+                            if self.is_lovedere() {
+                                string(args, 1)?
+                            } else {
+                                mask
+                            },
+                            coordinates,
+                        )
                     }
                     _ => return Err("unsupported GraphicLoad argument count".into()),
                 };
-                let image = self.resources.image(name)?;
+                let image = if self.is_lovedere() && matches!(args.len(), 3 | 5) {
+                    let mask = string(args, 2)?;
+                    self.layer_masks.insert(slot, mask.into());
+                    lovedere::external_mask_image(&mut self.resources, name, mask)?
+                } else {
+                    self.layer_masks.remove(&slot);
+                    self.resources.image(name)?
+                };
                 self.effects.clear_slot(slot, &mut self.scene);
                 self.layer_sources.insert(slot, name.into());
                 self.scrolls.retain(|scroll| scroll.slot != slot);
@@ -753,10 +1094,12 @@ impl Runtime {
                 );
             }
             "GraphicDelete" => {
+                self.text_overlays.remove(&int(args, 0)?);
                 let slot = int(args, 0)?;
                 self.effects.clear_slot(slot, &mut self.scene);
                 self.scene.layers.remove(&slot);
                 self.layer_sources.remove(&slot);
+                self.layer_masks.remove(&slot);
                 self.scrolls.retain(|scroll| scroll.slot != slot);
             }
             "GraphicMove" => {
@@ -764,6 +1107,20 @@ impl Runtime {
                 let (x, y) = (int(args, 1)?, int(args, 2)?);
                 self.scrolls.retain(|scroll| scroll.slot != slot);
                 match slot {
+                    11 | 14 if self.is_lovedere() => {
+                        if slot == 11 {
+                            self.scene.dialogue_offset = (x - 66, y - 424);
+                        } else {
+                            self.scene.speaker_offset = (x, y - 442);
+                        }
+                        // Msg_Effect moves the original window/name drawables.
+                        // Keep their actual coordinates for native and JSON saves,
+                        // as well as the platform host's text offsets.
+                        if let Some(layer) = self.scene.layers.get_mut(&slot) {
+                            layer.x = x;
+                            layer.y = y;
+                        }
+                    }
                     11 => self.scene.dialogue_offset = (x - 3, y - 473),
                     12 => self.scene.speaker_offset = (x, y - 437),
                     _ => {
@@ -800,29 +1157,32 @@ impl Runtime {
             "Wait" => self.wait(int(args, 0)?),
             "GraphicScroll" => {
                 let slot = int(args, 0)?;
-                let milliseconds = int(args, 1)?;
-                let to = (int(args, 2)?, int(args, 3)?);
                 let Some(layer) = self.scene.layers.get_mut(&slot) else {
                     return Ok(None);
                 };
+                let scroll =
+                    Scroll::from_arguments(slot, (layer.x, layer.y), args, Instant::now())?;
                 self.scrolls.retain(|scroll| scroll.slot != slot);
-                if fast || milliseconds <= 0 {
-                    layer.x = to.0;
-                    layer.y = to.1;
+                if fast || scroll.duration.is_zero() {
+                    layer.x = scroll.to.0;
+                    layer.y = scroll.to.1;
                 } else {
-                    self.scrolls.push(Scroll {
-                        slot,
-                        from: (layer.x, layer.y),
-                        to,
-                        start: Instant::now(),
-                        duration: duration(milliseconds),
-                    });
+                    self.scrolls.push(scroll);
                 }
             }
             "GraphicScrollWait" => {
                 let slot = int(args, 0)?;
                 if let Some(scroll) = self.scrolls.iter().find(|s| s.slot == slot) {
                     self.waiting = Waiting::Timer(scroll.start + scroll.duration);
+                }
+            }
+            "SpriteMotionWait" => {
+                if !fast
+                    && let Some(deadline) =
+                        self.effects.sprite_deadline(int(args, 0)?, int(args, 1)?)
+                    && deadline > Instant::now()
+                {
+                    self.waiting = Waiting::Timer(deadline);
                 }
             }
             "GraphicTransmittanceScrollWait" => {
@@ -840,7 +1200,9 @@ impl Runtime {
             "KeyWait" => {
                 self.pages += 1;
                 self.waiting = Waiting::Key;
-                self.record_dialogue();
+                if !self.popup_active() {
+                    self.record_dialogue();
+                }
             }
             "KeyVoiceWait" => {
                 self.sound.mark_voice_boundary();
@@ -849,6 +1211,17 @@ impl Runtime {
                 }
             }
             "PF" => {
+                if args.is_empty() {
+                    for overlay in self.text_overlays.values_mut() {
+                        overlay.text.clear();
+                    }
+                } else {
+                    for index in 0..args.len() {
+                        if let Some(overlay) = self.text_overlays.get_mut(&int(args, index)?) {
+                            overlay.text.clear();
+                        }
+                    }
+                }
                 self.page_voice_paths.clear();
                 if args.is_empty() {
                     self.scene.dialogue.clear();

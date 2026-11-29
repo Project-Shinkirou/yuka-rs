@@ -54,11 +54,11 @@ final class GameImporter {
             List<Document> movies = new ArrayList<>();
             for (Document document : documents) {
                 String name = document.name.toLowerCase(Locale.ROOT);
-                if (!document.directory && name.startsWith("data") && name.endsWith(".ykc")) archives.add(document);
+                if (!document.directory && BundledGame.isArchiveName(name)) archives.add(document);
                 if (document.directory && name.equals("save")) saves = document;
                 if (document.directory && (name.equals("movies") || name.equals("avi"))) movies.add(document);
             }
-            if (archives.isEmpty()) throw new IOException("所选目录没有 data*.ykc，请选择游戏资源所在的文件夹");
+            if (archives.isEmpty()) throw new IOException("所选目录没有 data*.ykc 或 DAT*.dat，请选择游戏资源所在的文件夹");
             archives.sort((a, b) -> a.name.compareToIgnoreCase(b.name));
             int index = 0;
             for (Document document : archives) {

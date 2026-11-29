@@ -84,6 +84,7 @@ final class ApkResources {
             }
             checkCancelled(progress);
             JSONObject mapping = new JSONObject().put("version", 1).put("apk", source.getAbsolutePath()).put("files", files);
+            if (bundle.displayText != null) mapping.put("displayText", bundle.displayText);
             byte[] bytes = mapping.toString().getBytes(StandardCharsets.UTF_8);
             if (bytes.length > MAX_MANIFEST_BYTES) throw new IOException("APK 资源映射过大");
             GameImporter.mkdir(directory);

@@ -9,9 +9,11 @@ import java.util.Map;
 final class OriginalAssets {
     private final Map<String, Bitmap> images = new HashMap<>();
     private final boolean dousei;
+    private final boolean lovedere;
     private final Bitmap[][] playbackIcons = new Bitmap[2][12];
 
-    private OriginalAssets(boolean dousei) { this.dousei = dousei; }
+    private OriginalAssets(boolean dousei) { this(dousei, false); }
+    private OriginalAssets(boolean dousei, boolean lovedere) { this.dousei = dousei; this.lovedere = lovedere; }
 
     static OriginalAssets load(long session) {
         return load(session, false);
@@ -22,6 +24,40 @@ final class OriginalAssets {
     }
 
     boolean isDousei() { return dousei; }
+    boolean isLovedere() { return lovedere; }
+
+    static OriginalAssets loadLovedere(long session) {
+        OriginalAssets assets = new OriginalAssets(false, true);
+        String option = "ykg\\system\\option\\";
+        for (String name : new String[]{"option_gsbace", "option_svbace", "option_ldbace", "ld_ynsave",
+                "ld_ynuwagaki", "ld_ynload", "ld_ynsentaku", "ld_yntitle", "ld_ynend", "ld_ynkaisou"})
+            assets.load(session, option, name, 0);
+        assets.load(session, option, "option_gsbt01", 45);
+        assets.load(session, option, "option_slbt01", 4);
+        assets.load(session, option, "option_slbt02", 2);
+        assets.load(session, option, "option_slbt03", 60);
+        assets.load(session, option, "ld_ynbtn", 4);
+        String window = "ykg\\system\\window\\";
+        assets.load(session, window, "ld_window", 0);
+        assets.load(session, window, "ld_winbt", 10);
+        assets.load(session, window, "ld_winalt", 5);
+        assets.load(session, window, "ld_optalt0", 0);
+        assets.load(session, window, "ld_optalt", 1);
+        assets.load(session, window, "ld_optbt1", 8);
+        assets.load(session, "ykg\\system\\select\\", "ld_winst", 0);
+        assets.load(session, "ykg\\system\\history\\", "ld_back", 0);
+        assets.load(session, "ykg\\system\\history\\", "ld_bacbtn", 8);
+        assets.load(session, "ykg\\system\\history\\", "ld_bacicon", 2);
+        assets.load(session, "ykg\\system\\icon\\", "mode_icon", 0);
+        Bitmap icons = assets.bitmap("mode_icon", -1);
+        int[] rows = {4, 3, 2, 1, 0, 1, 2, 3, 4};
+        for (int sequence = 0; sequence < 2; sequence++)
+            for (int frame = 0; frame < rows.length; frame++)
+                assets.playbackIcons[sequence][frame] = Bitmap.createBitmap(icons, sequence * 184, rows[frame] * 24, 184, 24);
+        assets.images.put("mode_icon:0", assets.playbackIcons[0][0]);
+        assets.images.put("mode_icon:1", assets.playbackIcons[1][0]);
+        return assets;
+    }
 
     private static OriginalAssets load(long session, boolean dousei) {
         OriginalAssets assets = new OriginalAssets(dousei);
@@ -66,6 +102,16 @@ final class OriginalAssets {
     }
 
     Bitmap playbackIcon(boolean skipping, long elapsedMillis) {
+        if (lovedere) {
+            long phase = Math.max(0, elapsedMillis) % 2400;
+            int frame = 0;
+            for (; frame < 8; frame++) {
+                int duration = frame == 4 ? 2000 : 50;
+                if (phase < duration) break;
+                phase -= duration;
+            }
+            return playbackIcons[skipping ? 1 : 0][frame];
+        }
         if (!dousei) throw new IllegalStateException("FD playback icon requested for another game");
         long phase = Math.max(0, elapsedMillis) % 1830;
         int frame = 0;

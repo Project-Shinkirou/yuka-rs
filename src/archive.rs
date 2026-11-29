@@ -7,6 +7,42 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
+/// Original numbered archive names used by both older and newer Yuka releases.
+pub fn is_archive_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let digits = lower
+        .strip_prefix("data")
+        .and_then(|name| name.strip_suffix(".ykc"))
+        .or_else(|| {
+            lower
+                .strip_prefix("dat")
+                .and_then(|name| name.strip_suffix(".dat"))
+        });
+    digits.is_some_and(|digits| {
+        !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
+#[cfg(test)]
+mod archive_names {
+    #[test]
+    fn numbered_archive_names_reject_paths_and_unrelated_dat_files() {
+        for name in ["DAT01.dat", "dat05.DAT", "data01.ykc"] {
+            assert!(super::is_archive_name(name));
+        }
+        for name in [
+            "System.dat",
+            "Already.dat",
+            "dat.dat",
+            "../DAT01.dat",
+            "dat01/02.dat",
+            "datax.ykc",
+        ] {
+            assert!(!super::is_archive_name(name));
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Entry {
     pub name: String,

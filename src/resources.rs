@@ -178,13 +178,13 @@ impl Resources {
         for item in std::fs::read_dir(directory)? {
             let item = item?;
             let name = item.file_name().to_string_lossy().to_ascii_lowercase();
-            if item.file_type()?.is_file() && name.starts_with("data") && name.ends_with(".ykc") {
+            if item.file_type()?.is_file() && crate::archive::is_archive_name(&name) {
                 paths.push(item.path());
             }
         }
         paths.sort();
         if paths.is_empty() {
-            return Err("no data*.ykc archives found".into());
+            return Err("no numbered data*.ykc or DAT*.dat Yuka archives found".into());
         }
         paths.into_iter().map(Archive::open).collect()
     }
@@ -228,12 +228,7 @@ impl Resources {
         let mut archives = Vec::new();
         for file in files {
             let lower = file.name.to_ascii_lowercase();
-            let valid_name = lower
-                .strip_prefix("data")
-                .and_then(|name| name.strip_suffix(".ykc"))
-                .is_some_and(|digits| {
-                    !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
-                });
+            let valid_name = crate::archive::is_archive_name(&file.name);
             if !valid_name
                 || !names.insert(lower)
                 || file.sha256.len() != 64
@@ -391,8 +386,11 @@ impl Resources {
             if image.dimensions() != mask.dimensions() {
                 return Err("YKG alpha dimensions differ from color".into());
             }
+            // LoveDere stores transparency (0 = opaque), unlike the later profiles.
+            let inverse = self.contains("yks\\common\\common.yks")
+                && self.contains("yks\\story\\common\\PROLOGUE_A.yks");
             for (pixel, mask) in image.pixels_mut().zip(mask.pixels()) {
-                pixel[3] = mask[0];
+                pixel[3] = if inverse { 255 - mask[0] } else { mask[0] };
             }
         }
         let image = Arc::new(image);

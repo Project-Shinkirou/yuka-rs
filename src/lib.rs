@@ -6,6 +6,8 @@ mod android_bundle;
 mod apk_blocks;
 pub mod archive;
 pub mod desktop;
+#[cfg(any(target_os = "android", test))]
+mod display_text;
 pub mod graphics;
 pub mod native_save;
 pub mod resources;

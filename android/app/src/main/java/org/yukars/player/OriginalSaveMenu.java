@@ -16,7 +16,7 @@ import org.json.JSONObject;
 /** Layout and slot numbering shared by the supplied games' m_save.yks / m_load.yks. */
 final class OriginalSaveMenu {
     private static final int[] SIDEBAR_Y = {185, 217, 249, 281, 338, 370, 426, 458, 490, 546};
-    enum Action { SAVE, LOAD, OPTIONS, SCREEN, TEXT, SOUND, VOICE, PREVIOUS_CHOICE, TITLE, RETURN, EXIT }
+    enum Action { SAVE, LOAD, OPTIONS, SCREEN, TEXT, SOUND, VOICE, PREVIOUS_CHOICE, TITLE, RETURN, EXIT, COMMU }
     interface Listener {
         void page(int page);
         void slot(int row);
@@ -68,6 +68,7 @@ final class OriginalSaveMenu {
     Slot[] slots;
     private final OriginalAssets assets;
     private final Listener listener;
+    private final LovedereSaveMenu lovedere;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
 
@@ -77,6 +78,7 @@ final class OriginalSaveMenu {
         this.page = Math.max(0, Math.min(19, page));
         this.row = Math.max(1, Math.min(5, row));
         this.listener = listener;
+        lovedere = assets.isLovedere() ? new LovedereSaveMenu(this, assets, listener) : null;
         text.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         text.setColor(assets.isDousei() ? 0xff877467 : Color.BLACK);
         text.setTextSize(14);
@@ -88,6 +90,7 @@ final class OriginalSaveMenu {
     }
 
     void draw(Canvas canvas, float pressedX, float pressedY) {
+        if (lovedere != null) { lovedere.draw(canvas, pressedX, pressedY); return; }
         image(canvas, "op_base", -1, 0, 0);
         image(canvas, "op_title", saving ? 8 : 9, 15, 20);
         String item = saving ? "save_item" : "load_item";
@@ -130,6 +133,7 @@ final class OriginalSaveMenu {
     }
 
     void tap(float x, float y) {
+        if (lovedere != null) { lovedere.tap(x, y); return; }
         if (confirming()) {
             if (inside(x, y, 200, 341, 166, 42)) listener.confirm();
             else if (inside(x, y, 434, 341, 166, 42)) listener.cancel();
@@ -153,6 +157,7 @@ final class OriginalSaveMenu {
     }
 
     int soundSlot(float x, float y, boolean hover) {
+        if (lovedere != null) return lovedere.soundSlot(x, y, hover);
         if (confirming()) return inside(x, y, 200, 341, 166, 42) || inside(x, y, 434, 341, 166, 42)
             ? (hover ? 102 : 100) : -1;
         for (int index = 0; index < 5; index++)

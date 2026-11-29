@@ -4,6 +4,10 @@ use std::{cell::RefCell, sync::Arc};
 
 const HEROINES: [&str; 5] = ["Tinatu", "Kaho", "Tugumi", "Nanako", "Satuki"];
 const DOUSEI_HEROINES: [&str; 5] = ["琴宫千夏", "花穗", "姬野继美", "三枝奈奈子", "柳濑彩月"];
+const LOVEDERE_HEROINES: [&str; 5] = ["Titose", "Kokoro", "Hinano", "Mimi", "Harem"];
+const LOVEDERE_CG_FLAGS: [i32; 5] = [300, 360, 340, 320, 380];
+const LOVEDERE_SCENE_FLAGS: [i32; 5] = [400, 408, 412, 404, 416];
+const LOVEDERE_NO_DATA: &str = "ykg\\extra\\cgmode_thm.ykg";
 const DOUSEI_ROUTE_ORDER: [usize; 5] = [2, 0, 1, 4, 3];
 const CG_FLAGS: [i32; 5] = [220, 250, 280, 310, 340];
 const SCENE_FLAGS: [i32; 5] = [450, 460, 470, 480, 490];
@@ -54,6 +58,7 @@ struct Catalog {
     music: Vec<String>,
     default_track: usize,
     dousei: bool,
+    lovedere: bool,
 }
 
 thread_local! {
@@ -73,6 +78,14 @@ fn flag(id: i32) -> Slot {
     Slot::IntegerVariable {
         bank: "Flag".into(),
         id,
+    }
+}
+
+fn lovedere_styles(character: usize) -> i32 {
+    match character {
+        0 => 3,
+        4 => 1,
+        _ => 6,
     }
 }
 
@@ -134,7 +147,9 @@ fn probe(
                             .sprites
                             .remove(&(int(&arguments, 0)?, int(&arguments, 1)?));
                     }
-                    "SoundLoadStream" if int(&arguments, 0)? == 1 => {
+                    "SoundLoadStream" | "SoundPlay"
+                        if int(&arguments, 0)? == 1 && arguments.len() > 1 =>
+                    {
                         result.music.push(string(&arguments, 1)?.into());
                     }
                     "ScriptCall" => {
@@ -165,7 +180,7 @@ fn probe(
                     }
                     "DrawStop" | "Transition" | "WindowNameSet" | "HistoryReset"
                     | "GraphicDelete" | "SoundStopALL" | "KeyWaitIcon" | "SubMenuEnableMode"
-                    | "ScriptSkipMode" | "SoundPlayLoop" => {}
+                    | "ScriptSkipMode" | "SoundPlayLoop" | "SoundStop" => {}
                     _ => {
                         return Err(format!(
                             "extra catalogue @{word_offset}: unsupported host {function}"
@@ -189,6 +204,17 @@ impl Runtime {
     fn extras_catalog(&mut self) -> Result<Arc<Catalog>> {
         let key = self.resources.game_id()?;
         if let Some(catalog) = CATALOGS.with(|cache| cache.borrow().get(&key).cloned()) {
+            return Ok(catalog);
+        }
+        if self.is_lovedere() {
+            let catalog = self.lovedere_extras_catalog()?;
+            CATALOGS.with(|cache| {
+                let mut cache = cache.borrow_mut();
+                if cache.len() >= 3 {
+                    cache.clear();
+                }
+                cache.insert(key, catalog.clone());
+            });
             return Ok(catalog);
         }
         let view = self.resources.script("yks\\extra\\view_cg.yks")?;
@@ -293,6 +319,7 @@ impl Runtime {
             music,
             default_track,
             dousei,
+            lovedere: false,
         });
         CATALOGS.with(|cache| {
             let mut cache = cache.borrow_mut();
@@ -302,6 +329,93 @@ impl Runtime {
             cache.insert(key, catalog.clone());
         });
         Ok(catalog)
+    }
+
+    fn lovedere_extras_catalog(&mut self) -> Result<Arc<Catalog>> {
+        let view = self.resources.script("yks\\extra\\view_cg.yks")?;
+        let mut pages = Vec::new();
+        for (character, name) in ["Ti", "Ko", "Hi", "Mi", "Hr"].iter().enumerate() {
+            let mode = self
+                .resources
+                .script(&format!("yks\\extra\\page_{name}.yks"))?;
+            let snapshot = probe(mode, &[], 1)?;
+            let mut page = CatalogPage::default();
+            for (&(parent, child), &(x, y, slot)) in &snapshot.sprites {
+                if parent != 510 {
+                    continue;
+                }
+                let thumbnail = snapshot
+                    .graphics
+                    .get(&slot)
+                    .ok_or("Lovedere extra sprite references missing image")?
+                    .clone();
+                if thumbnail.eq_ignore_ascii_case(LOVEDERE_NO_DATA) {
+                    continue;
+                }
+                if (0..19).contains(&child) {
+                    let mut variants = Vec::new();
+                    for style in 0..lovedere_styles(character) {
+                        let result = probe(
+                            view.clone(),
+                            &[
+                                (4000, character as i32),
+                                (4290, child),
+                                (4490, style % 3),
+                                (4491, style / 3),
+                            ],
+                            1,
+                        )?;
+                        if result.images.is_empty()
+                            || result
+                                .images
+                                .iter()
+                                .any(|path| !self.resources.contains(path))
+                        {
+                            return Err(format!(
+                                "Lovedere CG {character}/{child}/{style} has missing source images"
+                            )
+                            .into());
+                        }
+                        variants.push(result.images);
+                    }
+                    page.images.push(Item {
+                        id: child as usize + 1,
+                        x,
+                        y,
+                        unlock: LOVEDERE_CG_FLAGS[character] + child,
+                        thumbnail,
+                        variants,
+                    });
+                } else if (20..25).contains(&child) {
+                    page.scenes.push(Item {
+                        id: (child - 19) as usize,
+                        x,
+                        y,
+                        unlock: LOVEDERE_SCENE_FLAGS[character] + child - 20,
+                        thumbnail,
+                        variants: Vec::new(),
+                    });
+                }
+            }
+            pages.push(page);
+        }
+        let player = self.resources.script("yks\\extra\\play_sound.yks")?;
+        let music = (0..20)
+            .map(|track| {
+                let result = probe(player.clone(), &[(4520, track)], 1)?;
+                match result.music.as_slice() {
+                    [path] if self.resources.contains(path) => Ok(path.clone()),
+                    _ => Err(format!("Lovedere extra track {track} has no unique source").into()),
+                }
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Arc::new(Catalog {
+            pages,
+            music,
+            default_track: 9,
+            dousei: false,
+            lovedere: true,
+        }))
     }
 
     fn extra_global(&self, id: i32) -> i32 {
@@ -322,7 +436,9 @@ impl Runtime {
         let pages = catalog
             .pages
             .iter()
-            .zip(if catalog.dousei {
+            .zip(if catalog.lovedere {
+                LOVEDERE_HEROINES
+            } else if catalog.dousei {
                 DOUSEI_HEROINES
             } else {
                 HEROINES
@@ -371,8 +487,24 @@ impl Runtime {
         .ok_or("invalid extra item")?;
         let unlocked = self.extra_global(200) != 0 && self.extra_global(entry.unlock) == 1;
         if matches!(variant, -1 | -2) {
-            let sequence = i32::from(unlocked && variant == -2);
-            return self.ui_image(if unlocked { &entry.thumbnail } else { NO_DATA }, sequence);
+            let sequence = if catalog.lovedere && !unlocked {
+                character as i32
+            } else {
+                i32::from(unlocked && variant == -2)
+            };
+            let placeholder = if catalog.lovedere {
+                LOVEDERE_NO_DATA
+            } else {
+                NO_DATA
+            };
+            return self.ui_image(
+                if unlocked {
+                    &entry.thumbnail
+                } else {
+                    placeholder
+                },
+                sequence,
+            );
         }
         if !unlocked {
             return Err("extra image is locked by the original progress flags".into());
@@ -401,7 +533,7 @@ impl Runtime {
             .ok_or("invalid extra music track")?;
         self.sound.load(1, path, self.resources.read(path)?)?;
         self.sound.set_streamed(1, true);
-        self.sound.play(1, true)?;
+        self.sound.play(1, !(catalog.lovedere && track == 20))?;
         // The gallery freezes the VM but has its own live music player.
         self.sound.set_paused(false);
         Ok(())
@@ -409,7 +541,14 @@ impl Runtime {
 
     pub fn extras_replay(&mut self, character: usize, scene: usize, style: i32) -> Result<()> {
         let catalog = self.extras_catalog()?;
-        if !(0..if catalog.dousei { 3 } else { 4 }).contains(&style) {
+        let styles = if catalog.lovedere {
+            lovedere_styles(character)
+        } else if catalog.dousei {
+            3
+        } else {
+            4
+        };
+        if !(0..styles).contains(&style) {
             return Err("invalid extra scene style".into());
         }
         let entry = catalog
@@ -423,7 +562,11 @@ impl Runtime {
         self.flush_native_globals()?;
         let mut replacement = Self::new_unstarted(
             &self.directory,
-            "yks\\extra\\play_h.yks",
+            if catalog.lovedere {
+                "yks\\extra\\play_story.yks"
+            } else {
+                "yks\\extra\\play_h.yks"
+            },
             self.encoding,
             self.fast,
             self.muted,
@@ -432,17 +575,29 @@ impl Runtime {
         replacement.save_directory = self.save_directory.clone();
         replacement.load_native_globals()?;
         replacement.initialize_player_name()?;
-        for (id, value) in [
-            (5000, character as i32),
-            (5210, scene as i32),
-            (5510, if catalog.dousei { style } else { style & 1 }),
-            (5520, (style >> 1) & 1),
-        ] {
+        let seeds = if catalog.lovedere {
+            [
+                (4000, character as i32),
+                (4310, scene as i32 - i32::from(character == 4)),
+                (4490, style % 3),
+                (4491, style / 3),
+            ]
+        } else {
+            [
+                (5000, character as i32),
+                (5210, scene as i32),
+                (5510, if catalog.dousei { style } else { style & 1 }),
+                (5520, (style >> 1) & 1),
+            ]
+        };
+        for (id, value) in seeds {
             replacement.stack[0]
                 .vm
                 .set_variable(flag(id), Value::Integer(value))?;
         }
-        replacement.entry = if catalog.dousei {
+        replacement.entry = if catalog.lovedere {
+            LOVEDERE_SCRIPT.into()
+        } else if catalog.dousei {
             DOUSEI_ROUTES[DOUSEI_ROUTE_ORDER[character]].into()
         } else {
             PLAY_SCRIPT.into()
@@ -456,6 +611,108 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires original Lovedere through YUKA_TEST_LOVEDERE"]
+    fn lovedere_extras_catalogue_and_replay_preserve_progress() -> Result<()> {
+        let game = PathBuf::from(std::env::var("YUKA_TEST_LOVEDERE")?);
+        let mut runtime = Runtime::new_unstarted(
+            &game,
+            LOVEDERE_SCRIPT,
+            TextEncoding::ShiftJis,
+            true,
+            true,
+            0,
+        )?;
+        let catalog = runtime.extras_catalog()?;
+        assert!(catalog.lovedere && !catalog.dousei);
+        assert_eq!(catalog.default_track, 9);
+        assert_eq!(catalog.music.len(), 20);
+        assert!(catalog.music[19].ends_with("ld_bgm20.ogg"));
+        assert_eq!(
+            catalog
+                .pages
+                .iter()
+                .map(|page| page.images.len())
+                .collect::<Vec<_>>(),
+            [19, 19, 19, 19, 12]
+        );
+        assert_eq!(
+            catalog
+                .pages
+                .iter()
+                .map(|page| page.scenes.len())
+                .collect::<Vec<_>>(),
+            [4, 4, 4, 4, 5]
+        );
+        for (character, page) in catalog.pages.iter().enumerate() {
+            for image in &page.images {
+                assert_eq!(image.variants.len(), lovedere_styles(character) as usize);
+                assert!(runtime.resources.contains(&image.thumbnail));
+            }
+            assert!(
+                page.scenes
+                    .iter()
+                    .all(|entry| runtime.resources.contains(&entry.thumbnail))
+            );
+        }
+        // Private discovery VMs must not mark actual gallery progress or read bits.
+        assert_eq!(runtime.extra_global(200), 0);
+        assert_eq!(runtime.extra_global(300), 0);
+        assert!(!runtime.extras_info()?.enabled);
+        assert!(runtime.extras_music(1).is_err());
+        assert!(runtime.extras_image(0, 1, 0).is_err());
+        let locked = runtime.extras_image(2, 1, -1)?;
+        assert_eq!(locked.dimensions(), (100, 75));
+        assert_eq!(locked, runtime.ui_image(LOVEDERE_NO_DATA, 2)?);
+        assert_eq!(locked, runtime.extras_image(2, 1, -2)?);
+        let scratch =
+            PathBuf::from("evidence/extras-lovedere-test-io").join(std::process::id().to_string());
+        std::fs::create_dir_all(&scratch)?;
+        runtime.configure_save_directory(scratch);
+        for (id, value) in [(200, 1), (300, 1), (400, 1)] {
+            runtime.set_global_flag(id, value)?;
+        }
+        let info = runtime.extras_info()?;
+        assert!(
+            info.enabled && info.pages[0].images[0].unlocked && info.pages[0].scenes[0].unlocked
+        );
+        assert!(!info.pages[0].images[1].unlocked && !info.pages[1].images[0].unlocked);
+        assert_eq!(runtime.extras_image(0, 1, 0)?.dimensions(), (800, 600));
+        assert_ne!(
+            runtime.extras_image(0, 1, -1)?,
+            runtime.extras_image(0, 1, -2)?
+        );
+        runtime.extras_music(20)?;
+        assert!(
+            runtime
+                .sound
+                .snapshot()
+                .iter()
+                .any(|(slot, state)| *slot == 1
+                    && state.path.ends_with("ld_bgm20.ogg")
+                    && !state.looping)
+        );
+        assert!(runtime.extras_music(21).is_err());
+        assert!(runtime.extras_replay(0, 1, 3).is_err());
+        assert!(runtime.extras_replay(0, 2, 0).is_err());
+        runtime.extras_replay(0, 1, 0)?;
+        for _ in 0..3000 {
+            if runtime.scene.finished {
+                break;
+            }
+            if matches!(runtime.waiting, Waiting::Choice) {
+                runtime.choose(0)?;
+            } else {
+                runtime.advance()?;
+            }
+        }
+        assert!(runtime.scene.finished);
+        assert_eq!(runtime.end_reason.as_deref(), Some("return_to_extras"));
+        assert_eq!(runtime.entry, LOVEDERE_SCRIPT);
+        assert!(runtime.pages > 10);
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires original FD through YUKA_TEST_DOUSEI"]

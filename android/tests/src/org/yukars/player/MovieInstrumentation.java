@@ -34,7 +34,16 @@ public final class MovieInstrumentation extends Instrumentation {
     private String stage = "launch";
     private Activity activity;
     private AndroidMovieHost movie;
-    @Override public void onCreate(Bundle arguments) { super.onCreate(arguments); start(); }
+    private String resource = "avi\\lave_op.mpg";
+    private int durationMs = 95500;
+    @Override public void onCreate(Bundle arguments) {
+        super.onCreate(arguments);
+        if (arguments != null) {
+            resource = arguments.getString("movieResource", resource);
+            durationMs = Integer.parseInt(arguments.getString("movieDurationMs", Integer.toString(durationMs)));
+        }
+        start();
+    }
     @Override public void onStart() { new Thread(this::runTests, "Yuka video tests").start(); }
 
     private void runTests() {
@@ -50,6 +59,12 @@ public final class MovieInstrumentation extends Instrumentation {
             GameImporter.mkdir(scratch);
             activity = startActivitySync(new Intent(Intent.ACTION_MAIN).setClassName(getTargetContext(), "org.yukars.player.MainActivity")
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+            // Let the actual Activity finish acquiring title BGM focus before this separate
+            // test host takes focus; otherwise delayed startup competes with video playback.
+            await(() -> Boolean.TRUE.equals(field(activity, "nativeReady")) && !Boolean.TRUE.equals(field(activity, "busy")),
+                60000, "Activity startup did not finish before the video test");
+            await(() -> mainState(field(activity, "gameView")).optJSONObject("settings") != null,
+                10000, "Activity title state was not published");
             runOnMainSync(() -> {
                 movie = new AndroidMovieHost(activity, new AndroidMovieHost.Listener() {
                     public void finished(long id) { completed.set(id); completions.incrementAndGet(); }
@@ -59,13 +74,13 @@ public final class MovieInstrumentation extends Instrumentation {
                     new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             });
             stage = "apk_descriptor_playback";
-            JSONObject first = new JSONObject("{\"id\":1,\"resource\":\"avi\\\\lave_op.mpg\",\"volume\":0}");
+            JSONObject first = movieState(1);
             runOnMainSync(() -> movie.apply(first));
             await(() -> failed.get() != 0 || playing(), 15000, "H.264/AAC video did not start: " + failure.get());
             require(failed.get() == 0 && movie.active(), "movie failed: " + failure.get());
             MediaPlayer player = (MediaPlayer) field(movie, "player");
             require(player.getVideoWidth() == 800 && player.getVideoHeight() == 600, "video dimensions are not original 800x600");
-            require(player.getDuration() >= 94000 && player.getDuration() <= 97000, "OP duration changed unexpectedly");
+            require(Math.abs(player.getDuration() - durationMs) <= 1500, "OP duration changed unexpectedly");
             await(() -> ((MediaPlayer) field(movie, "player")).getCurrentPosition() > 200, 5000, "video clock did not advance");
             summary.put("apk_descriptor_playback", true);
 
@@ -133,7 +148,7 @@ public final class MovieInstrumentation extends Instrumentation {
             JSONObject initial = mainState(mainView);
             require(initial.optBoolean("title") && initial.optInt("history_count") == 0, "movie integration must start from an untouched title");
             AndroidMovieHost mainHost = (AndroidMovieHost) field(activity, "movieHost");
-            runOnMainSync(() -> mainCommand("movie_play", "avi/lave_op.mpg"));
+            runOnMainSync(() -> mainCommand("movie_play", resource));
             await(() -> hostPlaying(mainHost), 15000, "actual MainActivity movie host did not start OP");
             require(mainState(mainView).optJSONObject("movie") != null, "MainActivity lost native movie wait while playing");
             runOnMainSync(mainHost::skip);
@@ -190,7 +205,7 @@ public final class MovieInstrumentation extends Instrumentation {
     }
 
     private JSONObject movieState(long id) {
-        try { return new JSONObject().put("id", id).put("resource", "avi\\lave_op.mpg").put("volume", 0); }
+        try { return new JSONObject().put("id", id).put("resource", resource).put("volume", 0); }
         catch (Exception error) { throw new IllegalStateException(error); }
     }
     private boolean playing() throws Exception {

@@ -21,6 +21,7 @@ struct SpriteAnimation {
     period_ms: u128,
     start: Instant,
     frozen: bool,
+    looping: bool,
 }
 
 struct ScreenShake {
@@ -42,6 +43,11 @@ fn opacity(value: i32) -> u8 {
 
 fn rect(frame: &AnimationFrame) -> [u32; 4] {
     [frame.x, frame.y, frame.width, frame.height]
+}
+
+fn transparent_frame(image: &RgbaImage, frame: &AnimationFrame) -> bool {
+    (frame.y..frame.y + frame.height)
+        .all(|y| (frame.x..frame.x + frame.width).all(|x| image.get_pixel(x, y)[3] == 0))
 }
 
 pub(super) fn sprite_sequence(
@@ -90,8 +96,19 @@ fn sprite_frames(
     image: &RgbaImage,
 ) -> Result<Vec<AnimationFrame>> {
     let frames = sprite_sequence(frames, sequence, image)?;
+    if frames.len() == 1
+        && frames[0].flags == 1
+        && frames[0].duration == 0
+        && frames[0].unknown == 0
+        && frames[0].action == 0
+    {
+        return Ok(frames);
+    }
     if frames.iter().any(|frame| {
-        frame.flags != 2 || frame.unknown != 0 || frame.action != 0 || frame.duration == 0
+        !matches!(frame.flags, 2 | 4)
+            || frame.unknown != 0
+            || frame.action != 0
+            || frame.duration == 0
     }) {
         return Err("unsupported sprite frame flags, action, or duration".into());
     }
@@ -131,6 +148,13 @@ impl GraphicsEffects {
         self.opacity
             .get(&slot)
             .map(|animation| animation.start + animation.duration)
+    }
+
+    pub(super) fn sprite_deadline(&self, parent: i32, id: i32) -> Option<Instant> {
+        self.sprites
+            .get(&(parent, id))
+            .filter(|sprite| !sprite.frozen)
+            .map(|sprite| sprite.start + Duration::from_millis(sprite.period_ms as u64))
     }
 
     pub(super) fn shift_time(&mut self, duration: Duration) {
@@ -175,18 +199,21 @@ impl GraphicsEffects {
             elapsed < animation.duration
         });
         self.sprites.retain(|(parent, id), sprite| {
-            let Some(layer) = scene
-                .layers
-                .get_mut(parent)
-                .and_then(|layer| layer.children.get_mut(id))
-            else {
+            let Some(parent_layer) = scene.layers.get_mut(parent) else {
+                return false;
+            };
+            let Some(layer) = parent_layer.children.get_mut(id) else {
                 return false;
             };
             if sprite.frozen {
                 return true;
             }
-            let mut remaining =
-                now.saturating_duration_since(sprite.start).as_millis() % sprite.period_ms;
+            let elapsed = now.saturating_duration_since(sprite.start).as_millis();
+            let mut remaining = if sprite.looping {
+                elapsed % sprite.period_ms
+            } else {
+                elapsed.min(sprite.period_ms - 1)
+            };
             let mut selected = sprite.frames.len() - 1;
             for (index, frame) in sprite.frames.iter().enumerate() {
                 if remaining < u128::from(frame.duration) {
@@ -198,6 +225,15 @@ impl GraphicsEffects {
             let source_rect = Some(rect(&sprite.frames[selected]));
             changed |= layer.source_rect != source_rect;
             layer.source_rect = source_rect;
+            if !sprite.looping
+                && elapsed >= sprite.period_ms
+                && transparent_frame(&layer.image, &sprite.frames[selected])
+            {
+                // Completed chapter-card animations end with a fully transparent
+                // frame. Reclaim that invisible child so it cannot block saves.
+                parent_layer.children.remove(id);
+                return false;
+            }
             true
         });
         changed
@@ -336,8 +372,8 @@ impl GraphicsEffects {
             "GraphicFilter" => {
                 let slot = int(args, 0)?;
                 let mode = int(args, 1)?;
-                if !matches!(mode, 1..=3) {
-                    return Err("only verified GraphicFilter modes 1 to 3 are implemented".into());
+                if !matches!(mode, 0..=3) {
+                    return Err("only verified GraphicFilter modes 0 to 3 are implemented".into());
                 }
                 self.clear_slot(slot, scene);
                 scene.layers.insert(
@@ -375,12 +411,23 @@ impl GraphicsEffects {
                 let image = resources.image(&source_name)?;
                 let bytes = resources.read(&source_name)?;
                 let frames = sprite_frames(Ykg::parse(&bytes)?.frames, sequence, &image)?;
-                let source_rect = rect(&frames[0]);
+                let looping = frames[0].flags == 2;
+                let display = if fast && !looping {
+                    frames.last().unwrap()
+                } else {
+                    &frames[0]
+                };
+                let source_rect = rect(display);
                 let period_ms = frames.iter().map(|frame| u128::from(frame.duration)).sum();
                 let parent_layer = scene
                     .layers
                     .get_mut(&parent)
                     .ok_or("sprite parent is not loaded")?;
+                if fast && !looping && transparent_frame(&image, display) {
+                    parent_layer.children.remove(&id);
+                    self.sprites.remove(&(parent, id));
+                    return Ok(true);
+                }
                 parent_layer.children.insert(
                     id,
                     Layer {
@@ -397,6 +444,10 @@ impl GraphicsEffects {
                         visible: command == "SpriteCreate",
                     },
                 );
+                if period_ms == 0 {
+                    self.sprites.remove(&(parent, id));
+                    return Ok(true);
+                }
                 self.sprites.insert(
                     (parent, id),
                     SpriteAnimation {
@@ -405,6 +456,7 @@ impl GraphicsEffects {
                         period_ms,
                         start: Instant::now(),
                         frozen: fast,
+                        looping,
                     },
                 );
             }
@@ -729,6 +781,130 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires supplied LoveDere through YUKA_TEST_LOVEDERE"]
+    fn lovedere_all_story_sprite_sequences_play_once_or_loop() -> Result<()> {
+        use crate::{
+            runtime::{LOVEDERE_SCRIPT, Runtime, text_value},
+            script::TextEncoding,
+        };
+        use std::path::PathBuf;
+        let game = PathBuf::from(std::env::var("YUKA_TEST_LOVEDERE")?);
+        let mut runtime = Runtime::new_unstarted(
+            &game,
+            LOVEDERE_SCRIPT,
+            TextEncoding::ShiftJis,
+            false,
+            true,
+            0,
+        )?;
+        let paths: Vec<_> = ('a'..='p')
+            .map(|c| format!("ykg\\eye\\eye_{c}.ykg"))
+            .chain(
+                ('b'..='e').flat_map(|c| (2..=4).map(move |i| format!("ykg\\eye\\eye_{c}{i}.ykg"))),
+            )
+            .chain([
+                "ykg\\eye\\eye_p2.ykg".into(),
+                "ykg\\emotion\\syuchusen.ykg".into(),
+            ])
+            .chain((1..=16).map(|i| format!("ykg\\story\\ld_warikomi_{i:02}.ykg")))
+            .collect();
+        assert_eq!(paths.len(), 46);
+        let mut once = 0;
+        let mut looping = 0;
+        let mut final_transparent = Vec::new();
+        for path in paths {
+            runtime.host(
+                "GraphicLoad",
+                &[Value::Integer(50), text_value("ykg\\system\\damy.ykg")],
+            )?;
+            runtime.host("GraphicLoadHide", &[Value::Integer(51), text_value(&path)])?;
+            runtime.host(
+                "SpriteCreate",
+                &[
+                    Value::Integer(50),
+                    Value::Integer(0),
+                    Value::Integer(0),
+                    Value::Integer(0),
+                    Value::Integer(51),
+                    Value::Integer(0),
+                ],
+            )?;
+            if let Some(sprite) = runtime.effects.sprites.get_mut(&(50, 0)) {
+                sprite.frozen = false;
+                let first = sprite.frames[0];
+                let last = *sprite.frames.last().unwrap();
+                let is_looping = sprite.looping;
+                let final_is_transparent =
+                    transparent_frame(&runtime.scene.layers[&50].children[&0].image, &last);
+                let now = sprite.start + Duration::from_millis(sprite.period_ms as u64);
+                runtime.effects.tick_at(&mut runtime.scene, now);
+                if !is_looping && final_is_transparent {
+                    assert!(
+                        !runtime.scene.layers[&50].children.contains_key(&0),
+                        "{path}"
+                    );
+                    assert!(!runtime.effects.sprites.contains_key(&(50, 0)), "{path}");
+                } else {
+                    let child = &runtime.scene.layers[&50].children[&0];
+                    assert_eq!(
+                        child.source_rect,
+                        Some(if is_looping {
+                            [first.x, first.y, first.width, first.height]
+                        } else {
+                            [last.x, last.y, last.width, last.height]
+                        }),
+                        "{path}"
+                    );
+                }
+                if is_looping {
+                    looping += 1;
+                } else {
+                    once += 1;
+                    if final_is_transparent {
+                        final_transparent.push(path.clone());
+                    }
+                }
+            }
+            runtime.effects.clear_slot(50, &mut runtime.scene);
+        }
+        eprintln!(
+            "LoveDere story sprites: 46 source sequences, {once} once, {looping} loop, {} transparent final frames: {:?}",
+            final_transparent.len(),
+            final_transparent
+        );
+        assert_eq!(once, 27);
+        assert_eq!(looping, 18);
+        // Fast-forward skips a one-shot chapter card to its invisible end,
+        // retaining no active child that would make native saving unavailable.
+        runtime.fast = true;
+        runtime.host(
+            "GraphicLoad",
+            &[Value::Integer(50), text_value("ykg\\system\\damy.ykg")],
+        )?;
+        runtime.host(
+            "GraphicLoadHide",
+            &[
+                Value::Integer(51),
+                text_value("ykg\\story\\ld_warikomi_01.ykg"),
+            ],
+        )?;
+        runtime.host(
+            "SpriteCreate",
+            &[
+                Value::Integer(50),
+                Value::Integer(0),
+                Value::Integer(0),
+                Value::Integer(0),
+                Value::Integer(51),
+                Value::Integer(0),
+            ],
+        )?;
+        assert!(runtime.scene.layers[&50].children.is_empty());
+        assert!(runtime.effects.is_stable());
+        Ok(())
+    }
+
+    #[test]
     fn sprite_sequences_loop_and_source_deletion_removes_only_its_children() {
         let frame = AnimationFrame {
             x: 0,
@@ -784,6 +960,7 @@ mod tests {
                 period_ms: 600,
                 start,
                 frozen: false,
+                looping: true,
             },
         );
         effects.sprites.insert(
@@ -794,6 +971,7 @@ mod tests {
                 period_ms: 600,
                 start,
                 frozen: false,
+                looping: true,
             },
         );
         let mut scene = Scene::default();

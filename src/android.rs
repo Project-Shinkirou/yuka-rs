@@ -2,6 +2,7 @@
 use crate::{
     Result,
     desktop::{HEIGHT, Scene, WIDTH, render_layers},
+    display_text::DisplayText,
     resources::Resources,
     runtime::{DOUSEI_ROUTES, PLAY_SCRIPT, Runtime},
     script::TextEncoding,
@@ -22,6 +23,8 @@ struct Player {
     runtime: Runtime,
     title_scene: Scene,
     dousei: bool,
+    lovedere: bool,
+    display_text: DisplayText,
     title: bool,
     paused: bool,
     hidden: bool,
@@ -56,6 +59,31 @@ fn throw(env: &mut JNIEnv<'_>, error: impl ToString) {
     let _ = env.throw_new("java/lang/IllegalStateException", error.to_string());
 }
 
+fn display_json(player: &Player, value: impl serde::Serialize) -> Result<String> {
+    let mut json = serde_json::to_value(value)?;
+    player.display_text.json(&mut json);
+    Ok(json.to_string())
+}
+
+fn load_display_text(directory: &Path) -> Result<DisplayText> {
+    #[derive(serde::Deserialize)]
+    struct Mapping {
+        #[serde(default, rename = "displayText")]
+        display_text: DisplayText,
+    }
+    let path = directory.join(".apk-resources.json");
+    let map = if path.is_file() {
+        if std::fs::metadata(&path)?.len() > 128 * 1024 {
+            return Err("APK resource map exceeds metadata limit".into());
+        }
+        serde_json::from_slice::<Mapping>(&std::fs::read(path)?)?.display_text
+    } else {
+        DisplayText::default()
+    };
+    map.validate()?;
+    Ok(map)
+}
+
 fn encode_pixels(env: &mut JNIEnv<'_>, image: Option<&image::RgbaImage>) -> Result<jintArray> {
     let Some(image) = image else {
         return Ok(env.new_int_array(0)?.into_raw());
@@ -81,7 +109,7 @@ pub extern "system" fn Java_org_yukars_player_NativeBridge_history(
 ) -> jstring {
     let result = with_player(handle, |player| {
         Ok(env
-            .new_string(serde_json::to_string(player.runtime.history())?)?
+            .new_string(display_json(player, player.runtime.history())?)?
             .into_raw())
     });
     match result {
@@ -178,9 +206,8 @@ pub extern "system" fn Java_org_yukars_player_NativeBridge_extras(
     handle: jlong,
 ) -> jstring {
     let result = with_player(handle, |player| {
-        Ok(env
-            .new_string(serde_json::to_string(&player.runtime.extras_info()?)?)?
-            .into_raw())
+        let info = player.runtime.extras_info()?;
+        Ok(env.new_string(display_json(player, info)?)?.into_raw())
     });
     match result {
         Ok(value) => value,
@@ -252,7 +279,7 @@ pub extern "system" fn Java_org_yukars_player_NativeBridge_saveInfo(
         let path: String = env.get_string(&path)?.into();
         with_player(handle, |player| {
             let info = player.runtime.save_info(Path::new(&path))?;
-            Ok(env.new_string(serde_json::to_string(&info)?)?.into_raw())
+            Ok(env.new_string(display_json(player, &info)?)?.into_raw())
         })
     })();
     match result {
@@ -303,22 +330,38 @@ pub extern "system" fn Java_org_yukars_player_NativeBridge_create(
         sound::configure_cache(cache.into())?;
         std::fs::create_dir_all(&saves)?;
         let directory = Path::new(&game);
-        let dousei = {
+        let (dousei, lovedere) = {
             let resources = Resources::open(directory, TextEncoding::Gbk)?;
-            !resources.contains(PLAY_SCRIPT)
-                && DOUSEI_ROUTES.iter().all(|entry| resources.contains(entry))
+            (
+                !resources.contains(PLAY_SCRIPT)
+                    && DOUSEI_ROUTES.iter().all(|entry| resources.contains(entry)),
+                resources.contains("yks\\common\\common.yks")
+                    && resources.contains("yks\\story\\common\\PROLOGUE_A.yks"),
+            )
         };
         let entry = if dousei {
             DOUSEI_ROUTES[0]
+        } else if lovedere {
+            crate::runtime::LOVEDERE_SCRIPT
         } else {
             PLAY_SCRIPT
         };
         // The title must not execute or mark any story instructions as read.
-        let mut runtime =
-            Runtime::new_unstarted(directory, entry, TextEncoding::Gbk, false, false, 0)?;
+        let mut runtime = Runtime::new_unstarted(
+            directory,
+            entry,
+            if lovedere {
+                TextEncoding::ShiftJis
+            } else {
+                TextEncoding::Gbk
+            },
+            false,
+            false,
+            0,
+        )?;
         runtime.configure_save_directory(saves.into());
         runtime.load_native_globals()?;
-        let title_scene = if dousei {
+        let title_scene = if dousei || lovedere {
             Scene::default()
         } else {
             runtime.title_scene()?
@@ -328,6 +371,8 @@ pub extern "system" fn Java_org_yukars_player_NativeBridge_create(
             runtime,
             title_scene,
             dousei,
+            lovedere,
+            display_text: load_display_text(directory)?,
             title: true,
             paused: true,
             hidden: false,
@@ -361,6 +406,21 @@ pub extern "system" fn Java_org_yukars_player_NativeBridge_isDousei(
 ) -> jboolean {
     match with_player(handle, |player| Ok(player.dousei)) {
         Ok(dousei) => u8::from(dousei),
+        Err(error) => {
+            throw(&mut env, error);
+            0
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_yukars_player_NativeBridge_isLovedere(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jboolean {
+    match with_player(handle, |player| Ok(player.lovedere)) {
+        Ok(value) => u8::from(value),
         Err(error) => {
             throw(&mut env, error);
             0
@@ -415,9 +475,12 @@ pub extern "system" fn Java_org_yukars_player_NativeBridge_command(
                     .update_settings(serde_json::from_str(&argument)?)?,
                 "settings_reset" => player.runtime.reset_settings(&argument)?,
                 "import_globals" => player.runtime.import_native_globals(Path::new(&argument))?,
-                "player_name" => player
-                    .runtime
-                    .set_player_name(serde_json::from_str(&argument)?)?,
+                "player_name" => {
+                    let mut names: crate::runtime::PlayerName = serde_json::from_str(&argument)?;
+                    names.family = player.display_text.restore(&names.family);
+                    names.given = player.display_text.restore(&names.given);
+                    player.runtime.set_player_name(names)?;
+                }
                 "movie_play" => player.runtime.request_menu_movie(&argument)?,
                 "movie_finished" => player.runtime.complete_movie(argument.parse()?, None)?,
                 "movie_error" => {
@@ -479,9 +542,10 @@ pub extern "system" fn Java_org_yukars_player_NativeBridge_command(
                         comment: String,
                     }
                     let request: SaveRequest = serde_json::from_str(&argument)?;
-                    player
-                        .runtime
-                        .save_native_with_comment(Path::new(&request.path), &request.comment)?;
+                    player.runtime.save_native_with_comment(
+                        Path::new(&request.path),
+                        &player.display_text.restore(&request.comment),
+                    )?;
                 }
                 "sync_globals" => player.runtime.flush_native_globals()?,
                 "save_selection" => {
@@ -601,12 +665,14 @@ pub extern "system" fn Java_org_yukars_player_NativeBridge_state(
             "history_revision": player.runtime.history_revision(),
             "visible_chars": player.runtime.visible_chars(), "text_complete": player.runtime.text_complete(),
             "settings": player.runtime.settings(), "player_name": player.runtime.player_name(),
+            "commu": if player.lovedere { player.runtime.commu_info() } else { serde_json::Value::Null },
+            "text_overlays": player.runtime.text_overlays(),
             "extras_enabled": player.runtime.global_flag(200) != 0,
             "end_reason": player.runtime.report().end_reason,
             "movie":player.runtime.movie_request(),
             "keywait_icon":player.runtime.keywait_icon(), "submenu_enabled":player.runtime.submenu_enabled(),
         });
-        Ok(env.new_string(json.to_string())?.into_raw())
+        Ok(env.new_string(display_json(player, json)?)?.into_raw())
     });
     match result {
         Ok(value) => value,

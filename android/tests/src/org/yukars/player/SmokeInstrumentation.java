@@ -61,21 +61,31 @@ public final class SmokeInstrumentation extends Instrumentation {
             session = NativeBridge.create(game, saves, audio);
             require(session != 0, "native create returned a null session");
             boolean dousei = NativeBridge.isDousei(session);
+            boolean lovedere = NativeBridge.isLovedere(session);
             String newGame = dousei ? "0,0" : "";
             summary.put("dousei", dousei);
+            summary.put("lovedere", lovedere);
 
             stage = "title";
             NativeBridge.command(session, "title", "");
             JSONObject title = state();
             require(title.optBoolean("title"), "title command did not enter title state");
             // The Android player draws the Dousei title controls over an empty scene.
-            if (!dousei) renderVisible();
+            if (!dousei && !lovedere) renderVisible();
 
             stage = "new_game";
             NativeBridge.command(session, "new", newGame);
             NativeBridge.command(session, "pause", "0");
             JSONObject current = waitStable();
             require(!current.optString("dialogue").isEmpty(), "new game has no first dialogue");
+            if (lovedere) {
+                // PROLOGUE_A @0x27 deliberately loads black.ykg for its first nine narration pages.
+                require(current.optString("dialogue").trim().equals("可爱女孩的条件是什么呢。"),
+                    "LoveDere opening text or display substitution differs");
+                NativeBridge.render(session, pixels);
+                for (int pixel : pixels) require(pixel == 0xff000000, "LoveDere opening does not use its scripted black background");
+                for (int page = 0; page < 9; page++) { NativeBridge.command(session, "advance", ""); current = waitStable(); }
+            }
             renderVisible();
             for (int index = 0; index < 3; index++) {
                 stage = "advance_" + (index + 1);

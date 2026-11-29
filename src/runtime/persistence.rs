@@ -11,6 +11,8 @@ use std::{
 struct SavedLayer {
     slot: i32,
     resource: String,
+    #[serde(default)]
+    mask: String,
     x: i32,
     y: i32,
     opacity: u8,
@@ -53,6 +55,12 @@ struct Save {
     choices: Vec<String>,
     #[serde(default)]
     timers: BTreeMap<i32, u64>,
+    #[serde(default = "default_keywait_functions")]
+    keywait_functions: i32,
+}
+
+fn default_keywait_functions() -> i32 {
+    super::text_overlay::DEFAULT_KEYWAIT_FUNCTIONS
 }
 
 impl Runtime {
@@ -65,7 +73,9 @@ impl Runtime {
     }
 
     pub fn can_save(&self) -> bool {
-        matches!(self.waiting, Waiting::Key | Waiting::Choice)
+        self.keywait_functions != 0
+            && !self.popup_active()
+            && matches!(self.waiting, Waiting::Key | Waiting::Choice)
             && !self.scene.finished
             && self.fade.is_none()
             && self.scrolls.is_empty()
@@ -176,6 +186,9 @@ impl Runtime {
     }
 
     pub fn title_scene(&mut self) -> Result<Scene> {
+        if self.is_lovedere() {
+            return self.lovedere_title_scene();
+        }
         let mut scene = Scene {
             dialogue_visible: false,
             ..Scene::default()
@@ -260,6 +273,7 @@ impl Runtime {
         for (&slot, layer) in &self.scene.layers {
             layers.push(SavedLayer {
                 slot,
+                mask: self.layer_masks.get(&slot).cloned().unwrap_or_default(),
                 resource: self
                     .layer_sources
                     .get(&slot)
@@ -312,6 +326,7 @@ impl Runtime {
                     )
                 })
                 .collect(),
+            keywait_functions: self.keywait_functions,
         };
         write_atomic(path, &serde_json::to_vec(&save)?)
     }
@@ -380,6 +395,7 @@ impl Runtime {
             ..Scene::default()
         };
         let mut layer_sources = BTreeMap::new();
+        let mut layer_masks = BTreeMap::new();
         for layer in save.layers {
             if layer_sources
                 .insert(layer.slot, layer.resource.clone())
@@ -387,7 +403,10 @@ impl Runtime {
             {
                 return Err("duplicate saved layer".into());
             }
-            let image = if layer.sepia_filter || layer.invert_filter || layer.grayscale_filter {
+            let image = if self.is_lovedere() && !layer.mask.is_empty() {
+                layer_masks.insert(layer.slot, layer.mask.clone());
+                lovedere::external_mask_image(&mut resources, &layer.resource, &layer.mask)?
+            } else if layer.sepia_filter || layer.invert_filter || layer.grayscale_filter {
                 std::sync::Arc::new(image::RgbaImage::new(0, 0))
             } else {
                 resources.image(&layer.resource)?
@@ -410,6 +429,9 @@ impl Runtime {
             );
         }
         let mut sound = Sound::new(self.muted);
+        if self.is_lovedere() {
+            lovedere::configure_sound(&mut sound)?;
+        }
         sound.set_paused(true);
         let mut slots = BTreeSet::new();
         for (slot, state) in save.sounds {
@@ -433,11 +455,14 @@ impl Runtime {
             );
         }
         self.timers = timers;
+        self.keywait_functions = save.keywait_functions;
+        self.text_overlays.clear();
         self.stack = stack;
         self.scene = scene;
         self.resources = resources;
         self.sound = sound;
         self.layer_sources = layer_sources;
+        self.layer_masks = layer_masks;
         self.entry = save.entry;
         self.pages = save.pages;
         self.page_limit = save.page_limit;
@@ -461,6 +486,7 @@ impl Runtime {
         self.draw_before = None;
         self.sound.set_paused(self.paused_at.is_some());
         self.playback = super::playback::Playback::default();
+        self.apply_option_effects();
         self.record_dialogue();
         self.approximations
             .insert("Audio restarts at the beginning after loading a save".into());

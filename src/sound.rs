@@ -38,6 +38,7 @@ pub struct Sound {
     auto_duck: bool,
     duck_active: bool,
     voice_boundary: bool,
+    voice_range: Option<(i32, i32)>,
     pub warning: Option<String>,
     pub decoded_sounds: usize,
 }
@@ -67,6 +68,7 @@ impl Sound {
             auto_duck: false,
             duck_active: false,
             voice_boundary: false,
+            voice_range: None,
             warning,
             decoded_sounds: 0,
         }
@@ -157,6 +159,13 @@ impl Sound {
         self.update_duck();
     }
 
+    pub fn group_volume_get(&self, group: i32) -> Result<i32> {
+        self.groups
+            .get(&group)
+            .map(|entry| entry.2)
+            .ok_or_else(|| "unknown sound group".into())
+    }
+
     pub fn is_audible(&self, slot: i32) -> bool {
         self.is_playing(slot)
             && self.group_gain(slot) > 0.0
@@ -164,12 +173,23 @@ impl Sound {
     }
 
     pub fn is_voice_slot(&self, slot: i32) -> bool {
+        if let Some((first, last)) = self.voice_range {
+            return (first..=last).contains(&slot);
+        }
         (10..=21).contains(&slot)
             || (15..=17).any(|group| {
                 self.groups
                     .get(&group)
                     .is_some_and(|&(start, end, _)| (start..=end).contains(&slot))
             })
+    }
+
+    pub fn set_voice_range(&mut self, first: i32, last: i32) -> Result<()> {
+        if first < 0 || last < first || last > 10000 {
+            return Err("invalid voice slot range".into());
+        }
+        self.voice_range = Some((first, last));
+        Ok(())
     }
 
     pub fn voice_playing(&self) -> bool {

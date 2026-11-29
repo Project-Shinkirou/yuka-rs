@@ -26,4 +26,6 @@
         android:targetPackage="org.yukars.player" android:label="Yuka RS original extras integration" />
     <instrumentation android:name="org.yukars.player.MovieInstrumentation"
         android:targetPackage="org.yukars.player" android:label="Yuka RS actual OP movie playback" />
+    <instrumentation android:name="org.yukars.player.LovedereInstrumentation"
+        android:targetPackage="org.yukars.player" android:label="LoveDere original UI integration" />
 </manifest>

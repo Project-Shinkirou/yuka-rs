@@ -16,7 +16,7 @@ param(
     [string]$TargetPackage = 'org.yukars.player',
     [string]$XzJar = '',
     [string]$OutputDirectory = '',
-    [ValidateSet('SmokeInstrumentation', 'AudioFocusInstrumentation', 'BundledGameInstrumentation', 'OriginalUiInstrumentation', 'PlaybackInstrumentation', 'ActivityControlsInstrumentation', 'SettingsInstrumentation', 'ExtrasInstrumentation', 'MovieInstrumentation')][string]$Runner = 'SmokeInstrumentation',
+    [ValidateSet('SmokeInstrumentation', 'AudioFocusInstrumentation', 'BundledGameInstrumentation', 'OriginalUiInstrumentation', 'PlaybackInstrumentation', 'ActivityControlsInstrumentation', 'SettingsInstrumentation', 'ExtrasInstrumentation', 'MovieInstrumentation', 'LovedereInstrumentation')][string]$Runner = 'SmokeInstrumentation',
     [switch]$BuildOnly,
     [switch]$KeepIntermediateApks
 )

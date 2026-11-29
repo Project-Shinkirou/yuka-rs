@@ -51,7 +51,9 @@ impl Runtime {
     }
 
     pub fn request_menu_movie(&mut self, resource: &str) -> Result<()> {
-        self.movie_volume = self.global_flag(100).clamp(0, 1000);
+        self.movie_volume = self
+            .global_flag(if self.is_lovedere() { 20 } else { 100 })
+            .clamp(0, 1000);
         self.queue_movie(resource, false)
     }
 

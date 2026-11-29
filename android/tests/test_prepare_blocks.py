@@ -298,6 +298,61 @@ class ApkBlockPreparationTests(unittest.TestCase):
         self.assertIn("outside the original game", result.stderr)
         self.assertFalse((self.source.parent / "unsafe").exists())
 
+    def test_lovedere_cli_preserves_dat_names_and_original_shift_jis_index(self):
+        game = self.root / "lovedere-original"
+        game.mkdir()
+        raw = archive_bytes(b"older Yuka body" * 100, "背景.ykg\0".encode("shift_jis"), version=1)
+        source = game / "DAT01.dat"
+        source.write_bytes(raw)
+        (game / "data01.ykc").write_bytes(b"other game format must not be bundled")
+        (game / "LoveDere.exe").write_bytes(b"original executable must not be bundled")
+        (game / "save").mkdir()
+        (game / "save" / "savedata.001").write_bytes(b"personal save must not be bundled")
+        (game / "uif_config.json").write_text(json.dumps({
+            "injector": {"enable": True},
+            "character_substitution": {"enable": True, "source_characters": "凜愛", "target_characters": "你爱"},
+        }), encoding="utf-8")
+        output = self.root / "lovedere-assets"
+        subprocess.run([sys.executable, str(SCRIPT), str(game), str(output),
+                        "--profile", "lovedere", "--storage", "apk-blocks"], check=True, capture_output=True)
+        document = json.loads((output / "bundled-game.json").read_text(encoding="utf-8"))
+        self.assertEqual(document["id"], "lovedere-jp")
+        self.assertEqual(document["name"], "らぶでれーしょん！")
+        self.assertEqual(document["displayText"], {"source": "凜愛", "target": "你爱"})
+        self.assertEqual(len(document["files"]), 1)
+        item = document["files"][0]
+        self.assertEqual(item["name"], "DAT01.dat")
+        self.assertEqual(item["asset"], "bundled/DAT01.dat.ykb")
+        self.assertEqual(item["metadataAsset"], "bundled/DAT01.dat.yki")
+        self.assertEqual(item["sha256"], digest(raw))
+        self.assertEqual(independent_read((output / item["asset"]).read_bytes(), 0, len(raw)), raw)
+        self.assertEqual((output / item["metadataAsset"]).read_bytes(), GAME.index_metadata_bytes(source, len(raw)))
+        self.assertEqual(sorted(str(path.relative_to(output)).replace("\\", "/") for path in output.rglob("*") if path.is_file()),
+                         ["bundled-game.json", "bundled/DAT01.dat.ykb", "bundled/DAT01.dat.yki"])
+        self.assertEqual(source.read_bytes(), raw)
+
+    def test_lovedere_profile_requires_its_own_original_archives(self):
+        output = self.root / "wrong-profile"
+        result = subprocess.run([sys.executable, str(SCRIPT), str(self.source.parent), str(output),
+                                 "--profile", "lovedere", "--storage", "apk-blocks"], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no DAT*.dat archives", result.stderr)
+        self.assertFalse(output.exists())
+
+    def test_display_table_rejects_ambiguous_source_and_bad_dimensions(self):
+        configuration = self.source.parent / "uif_config.json"
+        cases = [({}, None), ({"enable": False}, None)]
+        for data, expected in cases:
+            configuration.write_text(json.dumps({"character_substitution": data}), encoding="utf-8")
+            self.assertEqual(GAME.display_text(self.source.parent), expected)
+        for source, target in (("aa", "bc"), ("a", "bc"), ("", ""), (None, "a"), ("a", [])):
+            with self.subTest(source=source, target=target):
+                configuration.write_text(json.dumps({"character_substitution": {
+                    "enable": True, "source_characters": source, "target_characters": target,
+                }}), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "equally sized"):
+                    GAME.display_text(self.source.parent)
+
 
 if __name__ == "__main__":
     unittest.main()

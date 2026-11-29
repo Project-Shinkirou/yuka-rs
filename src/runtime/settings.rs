@@ -132,7 +132,7 @@ impl Runtime {
         self.keywait_icon
     }
     pub fn submenu_enabled(&self) -> bool {
-        self.submenu_enabled
+        self.submenu_enabled && self.keywait_functions != 0
     }
     pub fn global_flag(&self, id: i32) -> i32 {
         match self
@@ -155,6 +155,9 @@ impl Runtime {
     }
 
     pub(super) fn initialize_options(&mut self) -> Result<()> {
+        if self.is_lovedere() {
+            return self.initialize_lovedere_options();
+        }
         // Start.yks SETUP_FORMAT runs OptionDefault only when GlobalFlag60 is zero.
         // This also initializes old yuka-rs saves that never ran native setup.
         if self.global_flag(60) == 0 {
@@ -168,7 +171,13 @@ impl Runtime {
     }
 
     pub fn settings(&self) -> Settings {
-        let flags = option_defaults(self.sound.is_voice_slot(25))
+        let defaults: Vec<_> = if self.is_lovedere() {
+            lovedere::DEFAULTS.to_vec()
+        } else {
+            option_defaults(self.sound.is_voice_slot(25)).collect()
+        };
+        let flags = defaults
+            .into_iter()
             .map(|(id, _)| (id, self.global_flag(id)))
             .collect();
         let rgb =
@@ -176,7 +185,9 @@ impl Runtime {
         Settings {
             flags,
             text_speed_ms: self.global_flag(4).clamp(0, 66),
-            auto_delay_ms: self.global_flag(5).clamp(0, 6600),
+            auto_delay_ms: self
+                .global_flag(5)
+                .clamp(0, if self.is_lovedere() { 7200 } else { 6600 }),
             font_family: if self.global_flag(2) == 0 {
                 "sans-serif"
             } else {
@@ -186,14 +197,31 @@ impl Runtime {
             window_alpha: match self.global_flag(15) {
                 0 => 102,
                 2 => 255,
-                _ => 217,
+                _ => {
+                    if self.is_lovedere() {
+                        179
+                    } else {
+                        217
+                    }
+                }
             },
-            text_color: rgb(30),
-            border_color: rgb(33),
+            text_color: if self.is_lovedere() {
+                [255; 3]
+            } else {
+                rgb(30)
+            },
+            border_color: if self.is_lovedere() {
+                [2, 33, 57]
+            } else {
+                rgb(33)
+            },
         }
     }
 
     pub fn update_settings(&mut self, patch: BTreeMap<i32, i32>) -> Result<()> {
+        if self.is_lovedere() {
+            return self.update_lovedere_settings(patch);
+        }
         let dousei = self.sound.is_voice_slot(25);
         for (&id, &value) in &patch {
             validate(id, value, dousei)?;
@@ -235,6 +263,25 @@ impl Runtime {
     }
 
     pub fn reset_settings(&mut self, section: &str) -> Result<()> {
+        if self.is_lovedere() {
+            let included = |id| match section {
+                "all" | "0" => true,
+                "screen" | "1" => matches!(id, 10 | 11 | 15),
+                "text" | "2" => matches!(id, 2..=5 | 12..=14 | 16),
+                "sound" | "3" => matches!(id, 20 | 21),
+                "voice" | "4" => matches!(id, 22..=32),
+                _ => false,
+            };
+            let patch = lovedere::DEFAULTS
+                .iter()
+                .copied()
+                .filter(|&(id, _)| included(id))
+                .collect::<BTreeMap<_, _>>();
+            if patch.is_empty() {
+                return Err("unknown settings reset section".into());
+            }
+            return self.update_settings(patch);
+        }
         let included = |id| match section {
             "all" | "0" => true,
             "screen" | "1" => matches!(id, 10 | 11 | 15),
@@ -253,6 +300,10 @@ impl Runtime {
     }
 
     pub(super) fn apply_option_effects(&mut self) {
+        if self.is_lovedere() {
+            self.apply_lovedere_options();
+            return;
+        }
         for (group, id) in [(0, 100), (1, 101), (2, 102)]
             .into_iter()
             .chain((3..=17).map(|group| (group, group + 107)))
@@ -271,6 +322,24 @@ impl Runtime {
 
     pub fn history_voice_volume(&self, path: &str) -> f32 {
         let path = path.replace('\\', "/").to_ascii_lowercase();
+        if self.is_lovedere() {
+            let id = [
+                ("titose", 22),
+                ("mimi", 23),
+                ("kokoro", 24),
+                ("hinano", 25),
+                ("aki", 26),
+                ("aoi", 27),
+                ("mentaro", 28),
+                ("jyun", 29),
+                ("etc_man", 30),
+                ("etc_lady", 31),
+            ]
+            .into_iter()
+            .find(|(name, _)| path.contains(&format!("/voice/{name}/")))
+            .map_or(32, |(_, id)| id);
+            return self.global_flag(id).clamp(0, 1000) as f32 / 1000.0;
+        }
         let bank = [
             ("tinatu", 110),
             ("kaho", 111),
@@ -313,7 +382,11 @@ impl Runtime {
             .iter()
             .any(|(id, state)| *id == 1 && state.looping && state.playing);
         if restart || !playing {
-            let path = "ogg\\bgm\\lv_bgm13.ogg";
+            let path = if self.is_lovedere() {
+                "ogg\\bgm\\ld_bgm17.ogg"
+            } else {
+                "ogg\\bgm\\lv_bgm13.ogg"
+            };
             self.sound.load(1, path, self.resources.read(path)?)?;
             self.sound.set_streamed(1, true);
             self.sound.play(1, true)?;
@@ -322,10 +395,16 @@ impl Runtime {
             self.random_state ^= self.random_state << 13;
             self.random_state ^= self.random_state >> 7;
             self.random_state ^= self.random_state << 17;
-            let character = ["KA", "NA", "SA", "TI", "TU"][(self.random_state % 5) as usize];
-            let path = format!("ogg\\system\\{character}_LOVE.ogg");
-            self.sound.load(99, &path, self.resources.read(&path)?)?;
-            self.sound.play(99, false)?;
+            let path = if self.is_lovedere() {
+                let character = ["Ti", "Hi", "Mi", "Ko"][(self.random_state % 4) as usize];
+                format!("ogg\\system\\{character}_tittle2.ogg")
+            } else {
+                let character = ["KA", "NA", "SA", "TI", "TU"][(self.random_state % 5) as usize];
+                format!("ogg\\system\\{character}_LOVE.ogg")
+            };
+            let slot = if self.is_lovedere() { 10 } else { 99 };
+            self.sound.load(slot, &path, self.resources.read(&path)?)?;
+            self.sound.play(slot, false)?;
         }
         Ok(())
     }
@@ -348,6 +427,8 @@ impl Runtime {
     pub(crate) fn play_ui_sound(&mut self, slot: i32) -> Result<()> {
         // Start.yks preloads these exact IDs; menu scripts reference 101/102 on hover and 100 on click.
         let path = match slot {
+            100 | 101 if self.is_lovedere() => "ogg\\sound\\click2.ogg",
+            102 if self.is_lovedere() => "ogg\\sound\\cur1.ogg",
             100 => "ogg\\system\\click1.ogg",
             101 | 102 => "ogg\\system\\cur1.ogg",
             _ => return Err("UI sound must be native click/hover slot 100, 101, or 102".into()),
@@ -369,9 +450,16 @@ impl Runtime {
             Some(Value::String(value)) if !value.text.is_empty() => value.text.clone(),
             _ => default.into(),
         };
-        PlayerName {
-            family: value(20, "爱泽"),
-            given: value(21, "晴树"),
+        if self.is_lovedere() {
+            PlayerName {
+                family: value(19, "主人"),
+                given: value(20, "公"),
+            }
+        } else {
+            PlayerName {
+                family: value(20, "爱泽"),
+                given: value(21, "晴树"),
+            }
         }
     }
 
@@ -383,19 +471,24 @@ impl Runtime {
             {
                 return Err("姓和名须各为1至8个可显示字符".into());
             }
-            let (_, _, errors) = encoding_rs::GBK.encode(value);
+            let errors = match self.encoding {
+                TextEncoding::Gbk => encoding_rs::GBK.encode(value).2,
+                TextEncoding::ShiftJis => encoding_rs::SHIFT_JIS.encode(value).2,
+                TextEncoding::Utf8 => false,
+            };
             if errors {
-                return Err("姓名含原版GBK存档不支持的字符".into());
+                return Err("姓名含原版存档编码不支持的字符".into());
             }
         }
+        let first = if self.is_lovedere() { 19 } else { 20 };
         for activation in &mut self.stack {
-            for (id, value) in [(20, &name.family), (21, &name.given)] {
+            for (id, value) in [(first, &name.family), (first + 1, &name.given)] {
                 activation.vm.set_variable(
                     Slot::StringVariable {
                         bank: "GlobalString".into(),
                         id,
                     },
-                    text_value(value),
+                    text_value_encoded(value, self.encoding),
                 )?;
             }
         }
@@ -406,18 +499,20 @@ impl Runtime {
     pub(super) fn initialize_player_name(&mut self) -> Result<()> {
         let name = self.player_name();
         let full = format!("{}{}", name.family, name.given);
+        let lovedere = self.is_lovedere();
+        let first = if lovedere { 19 } else { 20 };
         for activation in &mut self.stack {
             for (id, value) in [
-                (20, name.family.as_str()),
-                (21, name.given.as_str()),
-                (22, full.as_str()),
+                (first, name.family.as_str()),
+                (first + 1, name.given.as_str()),
+                (first + 2, full.as_str()),
             ] {
                 activation.vm.set_variable(
                     Slot::StringVariable {
                         bank: "String".into(),
                         id,
                     },
-                    text_value(value),
+                    text_value_encoded(value, self.encoding),
                 )?;
             }
             activation.vm.set_variable(
@@ -425,7 +520,13 @@ impl Runtime {
                     bank: "Flag".into(),
                     id: 285,
                 },
-                Value::Integer(i32::from(full != "爱泽晴树")),
+                Value::Integer(i32::from(
+                    full != if lovedere {
+                        "主人公"
+                    } else {
+                        "爱泽晴树"
+                    },
+                )),
             )?;
         }
         Ok(())
@@ -437,7 +538,11 @@ impl Runtime {
         index: i32,
         directory: &Path,
     ) -> Result<serde_json::Value> {
-        let (path, flag) = if self.sound.is_voice_slot(25) {
+        let (path, flag) = if self.is_lovedere() {
+            *lovedere::SAMPLES
+                .get(usize::try_from(index)?)
+                .ok_or("unsupported LoveDere settings sample")?
+        } else if self.sound.is_voice_slot(25) {
             let index = usize::try_from(index)?;
             *DOUSEI_SETTINGS_SAMPLES
                 .get(index)

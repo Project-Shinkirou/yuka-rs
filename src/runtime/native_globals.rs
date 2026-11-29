@@ -298,7 +298,13 @@ impl Runtime {
     }
 
     pub(super) fn save_native_globals_to(&self, directory: &Path) -> Result<()> {
-        let mut system = self.native_globals.system.clone().unwrap_or_default();
+        let mut system = self.native_globals.system.clone().unwrap_or_else(|| {
+            if self.is_lovedere() {
+                SystemDat::lovedere()
+            } else {
+                SystemDat::default()
+            }
+        });
         if let Some(activation) = self.stack.last() {
             system.flags.fill(0);
             system.strings.clear();

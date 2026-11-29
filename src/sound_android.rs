@@ -67,6 +67,7 @@ pub struct Sound {
     auto_duck: bool,
     duck_active: bool,
     voice_boundary: bool,
+    voice_range: Option<(i32, i32)>,
     pub warning: Option<String>,
     pub decoded_sounds: usize,
 }
@@ -84,6 +85,7 @@ impl Sound {
             auto_duck: false,
             duck_active: false,
             voice_boundary: false,
+            voice_range: None,
             warning: None,
             decoded_sounds: 0,
         }
@@ -201,6 +203,13 @@ impl Sound {
         self.update_duck();
     }
 
+    pub fn group_volume_get(&self, group: i32) -> Result<i32> {
+        self.groups
+            .get(&group)
+            .map(|entry| entry.2)
+            .ok_or_else(|| "unknown sound group".into())
+    }
+
     pub fn is_audible(&self, slot: i32) -> bool {
         self.is_playing(slot)
             && self.group_gain(slot) > 0.0
@@ -208,12 +217,23 @@ impl Sound {
     }
 
     pub fn is_voice_slot(&self, slot: i32) -> bool {
+        if let Some((first, last)) = self.voice_range {
+            return (first..=last).contains(&slot);
+        }
         (10..=21).contains(&slot)
             || (15..=17).any(|group| {
                 self.groups
                     .get(&group)
                     .is_some_and(|&(start, end, _)| (start..=end).contains(&slot))
             })
+    }
+
+    pub fn set_voice_range(&mut self, first: i32, last: i32) -> Result<()> {
+        if first < 0 || last < first || last > 10000 {
+            return Err("invalid voice slot range".into());
+        }
+        self.voice_range = Some((first, last));
+        Ok(())
     }
 
     pub fn voice_playing(&self) -> bool {
@@ -670,4 +690,52 @@ mod tests {
         assert!(sound.is_stable());
         assert!(!sound.is_playing(2));
     }
+}
+#[test]
+fn lovedere_voice_handoff_uses_original_slots_and_never_treats_se_as_voice() -> Result<()> {
+    let mut sound = Sound::new(false);
+    sound.set_voice_range(10, 19)?;
+    sound.group_set(1, 10000, 10000)?;
+    sound.group_set(2, 100, 599)?;
+    sound.group_set(3, 90, 99)?;
+    for group in 4..=13 {
+        sound.group_set(group, group + 6, group + 6)?;
+    }
+    for slot in [1, 10, 11, 19, 20, 21, 99, 150] {
+        sound.states.insert(
+            slot,
+            SoundState {
+                path: "fixture.ogg".into(),
+                volume: 1000,
+                looping: slot == 1,
+                playing: slot != 10,
+                streamed: false,
+            },
+        );
+        sound.generations.insert(slot, 1);
+    }
+    for slot in 10..=19 {
+        assert!(sound.is_voice_slot(slot));
+    }
+    for slot in [1, 20, 21, 99, 100, 150] {
+        assert!(!sound.is_voice_slot(slot));
+    }
+    sound.mark_voice_boundary();
+    sound.play_new(150)?;
+    assert!(sound.voice_boundary);
+    assert!(sound.voice_playing());
+    sound.drain_events();
+    sound.play_new(10)?;
+    let events: Vec<_> = sound
+        .drain_events()
+        .iter()
+        .map(|e| (e.op, e.slot))
+        .collect();
+    assert_eq!(events, [("stop", 11), ("stop", 19), ("play", 10)]);
+    assert!(sound.is_playing(1) && sound.is_playing(150));
+    assert!(sound.voice_playing());
+    sound.stop_voices();
+    assert!(!sound.voice_playing());
+    assert!(sound.is_playing(150) && sound.is_playing(20) && sound.is_playing(99));
+    Ok(())
 }

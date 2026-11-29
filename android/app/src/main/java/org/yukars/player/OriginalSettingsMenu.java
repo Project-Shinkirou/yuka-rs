@@ -39,6 +39,7 @@ final class OriginalSettingsMenu {
     private final OriginalAssets common;
     private final OriginalSettingsAssets artwork;
     private final Listener listener;
+    private final LovedereSettingsMenu lovedere;
     private final boolean canSave;
     private JSONObject flags;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -63,16 +64,18 @@ final class OriginalSettingsMenu {
 
     OriginalSettingsMenu(OriginalAssets common, OriginalSettingsAssets artwork, int page,
             JSONObject flags, boolean canSave, Listener listener) {
-        if (page < 0 || page > 7) throw new IllegalArgumentException("Settings page must be 0..7");
+        if (page < 0 || page > (common.isLovedere() ? 11 : 7)) throw new IllegalArgumentException("Invalid original settings page");
         this.common = common; this.artwork = artwork; this.page = page;
         this.flags = flags; this.canSave = canSave; this.listener = listener;
-        configure();
+        lovedere = common.isLovedere() ? new LovedereSettingsMenu(common, artwork, page, flags, canSave, listener) : null;
+        if (lovedere == null) configure();
     }
 
-    void update(JSONObject settings) { if (dragging == null) flags = settings; }
-    int value(int flag) { return flags.optInt(Integer.toString(flag), defaultValue(flag)); }
-    boolean confirming() { return navigation != null; }
-    void cancelConfirmation() { navigation = null; }
+    void update(JSONObject settings) { if (lovedere != null) lovedere.update(settings); else if (dragging == null) flags = settings; }
+    void updateCommu(JSONObject state) { if (lovedere != null) lovedere.updateCommu(state); }
+    int value(int flag) { return lovedere != null ? lovedere.value(flag) : flags.optInt(Integer.toString(flag), defaultValue(flag)); }
+    boolean confirming() { return lovedere != null ? lovedere.confirming() : navigation != null; }
+    void cancelConfirmation() { if (lovedere != null) lovedere.cancelConfirmation(); else navigation = null; }
 
     private static int defaultValue(int flag) {
         if (flag == 4) return 20;
@@ -113,6 +116,7 @@ final class OriginalSettingsMenu {
     }
 
     void draw(Canvas canvas, float px, float py) {
+        if (lovedere != null) { lovedere.draw(canvas, px, py); return; }
         image(canvas, common.bitmap("op_base", -1), 0, 0);
         image(canvas, common.bitmap("op_title", artwork.dousei && page >= 4 ? 4 : page), 15, 20);
         image(canvas, artwork.bitmap(OriginalSettingsAssets.BACKGROUNDS[page], -1), 56, 65);
@@ -191,6 +195,7 @@ final class OriginalSettingsMenu {
     }
 
     boolean begin(float x, float y) {
+        if (lovedere != null) return lovedere.begin(x, y);
         if (confirming()) return false;
         for (Slider slider : sliders) {
             if (inside(x, y, 93, slider.y - 10, 420, 30)) {
@@ -199,10 +204,11 @@ final class OriginalSettingsMenu {
         }
         return false;
     }
-    void drag(float x, float y, float deltaY) { if (dragging != null) setSlider(dragging, x); }
-    void end() { dragging = null; }
+    void drag(float x, float y, float deltaY) { if (lovedere != null) lovedere.drag(x, y); else if (dragging != null) setSlider(dragging, x); }
+    void end() { if (lovedere != null) lovedere.end(); else dragging = null; }
 
     int soundSlot(float x, float y, boolean hover) {
+        if (lovedere != null) return lovedere.soundSlot(x, y, hover);
         if (confirming()) return inside(x, y, 200, 341, 166, 42) || inside(x, y, 434, 341, 166, 42)
             ? (hover ? 102 : 100) : -1;
         int selected = page == 0 ? 0 : page <= 2 ? 1 : page == 3 ? 2 : 3;
@@ -222,6 +228,7 @@ final class OriginalSettingsMenu {
     }
 
     void tap(float x, float y) {
+        if (lovedere != null) { lovedere.tap(x, y); return; }
         if (confirming()) {
             if (inside(x, y, 200, 341, 166, 42)) {
                 OriginalSaveMenu.Action action = navigation; navigation = null; listener.action(action);

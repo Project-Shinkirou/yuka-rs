@@ -178,13 +178,16 @@ fn archive_paths(directory: &Path) -> Result<Vec<PathBuf>> {
     for item in fs::read_dir(directory)? {
         let item = item?;
         let name = item.file_name().to_string_lossy().to_ascii_lowercase();
-        if item.file_type()?.is_file() && name.starts_with("data") && name.ends_with(".ykc") {
+        if item.file_type()?.is_file() && yuka_rs::archive::is_archive_name(&name) {
             paths.push(item.path());
         }
     }
     paths.sort();
     if paths.is_empty() {
-        return Err("no data*.ykc archives found in the supplied directory".into());
+        return Err(
+            "no numbered data*.ykc or DAT*.dat Yuka archives found in the supplied directory"
+                .into(),
+        );
     }
     Ok(paths)
 }

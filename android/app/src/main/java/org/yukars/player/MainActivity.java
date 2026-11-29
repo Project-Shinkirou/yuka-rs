@@ -94,12 +94,16 @@ public final class MainActivity extends Activity {
     private volatile boolean engineFailed;
     private volatile boolean bundledMode;
     private boolean douseiMode;
+    private boolean lovedereMode;
+    private LovedereFrontend lovedereFrontend;
+    private boolean lovedereTopMenu;
+    private OriginalSaveMenu.Action lovedereNavigation;
     private FdOriginalFrontend douseiFrontend;
     private boolean douseiSelecting;
     private Boolean douseiNavigation;
     private int douseiRoute = -1;
     private volatile Mode mode = Mode.TITLE;
-    private volatile String message = "选择游戏目录，导入 data*.ykc 和 Save";
+    private volatile String message = "选择游戏目录，导入 Yuka 资源和 Save";
     private volatile File saveDirectory;
     private volatile File[] saveFiles = new File[0];
     private long lastSaveScan;
@@ -236,8 +240,11 @@ public final class MainActivity extends Activity {
             if (candidate == 0) throw new IOException("引擎没有创建有效会话");
             NativeBridge.command(candidate, "title", "");
             boolean dousei = NativeBridge.isDousei(candidate);
-            OriginalAssets originalAssets = dousei ? OriginalAssets.loadDousei(candidate) : OriginalAssets.load(candidate);
+            boolean lovedere = NativeBridge.isLovedere(candidate);
+            OriginalAssets originalAssets = lovedere ? OriginalAssets.loadLovedere(candidate)
+                : dousei ? OriginalAssets.loadDousei(candidate) : OriginalAssets.load(candidate);
             FdOriginalFrontend originalFrontend = dousei ? FdOriginalFrontend.load(candidate) : null;
+            LovedereFrontend lovedereOriginal = lovedere ? LovedereFrontend.load(candidate) : null;
             // Do not discard the old expanded copy until the packed backend and original UI loaded.
             if (bundle != null) BundledGame.finishDirectMigration(bundle, directory);
             if (session != 0) NativeBridge.destroy(session);
@@ -259,6 +266,10 @@ public final class MainActivity extends Activity {
                 if (douseiFrontend != null) douseiFrontend.release();
                 douseiFrontend = originalFrontend;
                 douseiMode = dousei;
+                if (lovedereFrontend != null) lovedereFrontend.release();
+                lovedereFrontend = lovedereOriginal;
+                lovedereMode = lovedere;
+                lovedereTopMenu = false;
                 gameView.originalAssets = originalAssets;
                 movieHost.gameDirectory(directory);
                 gameView.hideText = false;
@@ -355,8 +366,8 @@ public final class MainActivity extends Activity {
 
     private void openNameEntry() {
         JSONObject names = gameView.stateObject("player_name");
-        familyField.setText(names.optString("family", "爱泽"));
-        givenField.setText(names.optString("given", "晴树"));
+        familyField.setText(names.optString("family", lovedereMode ? "主人" : "爱泽"));
+        givenField.setText(names.optString("given", lovedereMode ? "公" : "晴树"));
         nameEntry = true;
         positionNameFields();
         familyField.setVisibility(View.VISIBLE);
@@ -390,7 +401,7 @@ public final class MainActivity extends Activity {
     }
 
     private void playUiSound(int slot) {
-        if (slot < 0 || !douseiMode || !nativeReady || busy || background || destroyed) return;
+        if (slot < 0 || (!douseiMode && !lovedereMode) || !nativeReady || busy || background || destroyed) return;
         engine.post(() -> {
             if (session == 0 || destroyed || background) return;
             try { NativeBridge.command(session, "ui_sound", Integer.toString(slot)); publishState(); }
@@ -415,6 +426,7 @@ public final class MainActivity extends Activity {
     }
 
     private void resumePlayback() {
+        lovedereTopMenu = false;
         closeDouseiSelection();
         clearHistory();
         clearSlotMenu();
@@ -429,8 +441,8 @@ public final class MainActivity extends Activity {
 
     private void pauseMenu() {
         if (!nativeReady || busy) return;
-        if (douseiMode) {
-            openSettings(preferences.getInt("settings_page", 0));
+        if (douseiMode || lovedereMode) {
+            openSettings(preferredSettingsPage());
             return;
         }
         mode = Mode.PAUSED;
@@ -491,8 +503,9 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void openSettings(int page) {
+    private void openSettings(int requestedPage) {
         if (!nativeReady || busy || actionPending) return;
+        final int page = Math.max(0, Math.min(lovedereMode ? 11 : 7, requestedPage));
         flushSettings(null);
         Mode previous = settingsMenu != null ? settingsReturnMode : slotMenu != null ? slotReturnMode : mode;
         command("pause", "1", () -> {
@@ -505,7 +518,8 @@ public final class MainActivity extends Activity {
             engine.post(() -> {
                 try {
                     NativeBridge.command(session, "menu_audio", "");
-                    if (settingsAssets == null) settingsAssets = OriginalSettingsAssets.load(session, douseiMode);
+                    if (settingsAssets == null) settingsAssets = lovedereMode ? OriginalSettingsAssets.loadLovedere(session)
+                        : OriginalSettingsAssets.load(session, douseiMode);
                     OriginalSettingsAssets loaded = settingsAssets;
                     ui.post(() -> {
                         if (destroyed || request != settingsRequest) return;
@@ -518,7 +532,8 @@ public final class MainActivity extends Activity {
                                 public void sample(int selected) { settingsSample(selected); }
                                 public void defaults(int section) { resetSettings(section); }
                             });
-                        preferences.edit().putInt("settings_page", page).apply();
+                        if (lovedereMode) settingsMenu.updateCommu(gameView.stateObject("commu"));
+                        if (page < 8) preferences.edit().putInt("settings_page", page).apply();
                         gameView.invalidate();
                     });
                 } catch (Exception error) { showError(error); }
@@ -527,12 +542,17 @@ public final class MainActivity extends Activity {
     }
 
     private void openPlayerSettings() {
-        openSettings(preferences.getInt("settings_page", 0));
+        openSettings(preferredSettingsPage());
+    }
+
+    private int preferredSettingsPage() {
+        int page = preferences.getInt("settings_page", 0);
+        return page >= 0 && page < 8 ? page : 0;
     }
 
 
     private void changeSetting(int flag, int value) {
-        if (flag == 19 || (flag >= 100 && flag <= 124)) { sampleRequest++; historyAudio.stop(); }
+        if (flag == 19 || (flag >= 100 && flag <= 124) || (lovedereMode && flag >= 20 && flag <= 32)) { sampleRequest++; historyAudio.stop(); }
         if (flag == -1) {
             preferences.edit().putBoolean("fullscreen", value != 0).apply();
             immersive();
@@ -584,6 +604,7 @@ public final class MainActivity extends Activity {
             case TEXT: openSettings(1); break;
             case SOUND: openSettings(3); break;
             case VOICE: openSettings(4); break;
+            case COMMU: openSettings(8); break;
             case SAVE: saveMenu(); break;
             case LOAD: loadMenu(); break;
             case RETURN: closeSettings(); break;
@@ -620,7 +641,7 @@ public final class MainActivity extends Activity {
         int request = ++sampleRequest;
         engine.post(() -> {
             try {
-                JSONObject sample = new JSONObject(NativeBridge.settingsSample(session, selected < 0 ? 15 : selected));
+                JSONObject sample = new JSONObject(NativeBridge.settingsSample(session, !lovedereMode && selected < 0 ? 15 : selected));
                 JSONArray paths = sample.getJSONArray("paths");
                 ui.post(() -> {
                     if (!destroyed && !background && settingsMenu != null && request == sampleRequest)
@@ -648,7 +669,8 @@ public final class MainActivity extends Activity {
                         public void replay(int group, int item, int style) { extrasReplay(group, item, style); }
                         public void music(int track) { command("extras_music", Integer.toString(track), null); }
                     };
-                    ExtrasMenu loaded = douseiMode ? DouseiExtrasMenu.load(session, catalogue, listener)
+                    ExtrasMenu loaded = lovedereMode ? LovedereExtrasMenu.load(session, catalogue, listener)
+                        : douseiMode ? DouseiExtrasMenu.load(session, catalogue, listener)
                         : OriginalExtrasMenu.load(session, catalogue, listener);
                     NativeBridge.command(session, "extras_music", Integer.toString(catalogue.optInt("default_track", 22)));
                     ui.post(() -> {
@@ -907,6 +929,7 @@ public final class MainActivity extends Activity {
             case TEXT: openSettings(1); break;
             case SOUND: openSettings(3); break;
             case VOICE: openSettings(4); break;
+            case COMMU: openSettings(8); break;
             case PREVIOUS_CHOICE:
             case TITLE:
             case EXIT:
@@ -929,7 +952,8 @@ public final class MainActivity extends Activity {
                 if (index == 0) savedFileMenu();
                 else if (index == 1) exportSaves();
                 else if (index == 2) pickSaveDirectory();
-                else if (index == 3) command("movie_play", douseiMode ? "avi/d_loverable_OP.mpg" : "avi/lave_op.mpg", null);
+                else if (index == 3) command("movie_play", lovedereMode ? "avi/lovedere_act01.mpg"
+                    : douseiMode ? "avi/d_loverable_OP.mpg" : "avi/lave_op.mpg", null);
                 else if (index == 4) command("title", "", () -> { clearSlotMenu(); clearSettings(); clearExtras(); mode = Mode.TITLE; });
                 else if (index == 5) pickGame();
                 else installedGames();
@@ -944,8 +968,9 @@ public final class MainActivity extends Activity {
     private void positionRemark() {
         float scale = Math.min(gameView.getWidth() / (float) WIDTH, gameView.getHeight() / (float) HEIGHT);
         FrameLayout.LayoutParams bounds = new FrameLayout.LayoutParams(Math.round(295 * scale), Math.round(22 * scale));
-        bounds.leftMargin = Math.round((gameView.getWidth() - WIDTH * scale) / 2 + 280 * scale);
-        bounds.topMargin = Math.round((gameView.getHeight() - HEIGHT * scale) / 2 + 307 * scale);
+        if (lovedereMode) bounds.width = Math.round(360 * scale);
+        bounds.leftMargin = Math.round((gameView.getWidth() - WIDTH * scale) / 2 + (lovedereMode ? 302 : 280) * scale);
+        bounds.topMargin = Math.round((gameView.getHeight() - HEIGHT * scale) / 2 + (lovedereMode ? 295 : 307) * scale);
         remarkField.setLayoutParams(bounds);
         remarkField.setTextSize(TypedValue.COMPLEX_UNIT_PX, 18 * scale);
     }
@@ -1119,6 +1144,9 @@ public final class MainActivity extends Activity {
 
     private void navigateBack() {
         if (busy || actionPending) { toast("正在处理资源，请稍候"); return; }
+        if (lovedereMode && mode == Mode.PLAYING && !gameView.stateBoolean("submenu_enabled", true)) return;
+        if (lovedereNavigation != null) { cancelLovedereNavigation(); return; }
+        if (lovedereTopMenu) { lovedereTopMenu = false; gameView.invalidate(); return; }
         if (douseiNavigation != null) { douseiNavigation = null; gameView.invalidate(); return; }
         if (movieHost != null && movieHost.active()) { movieHost.skip(); return; }
         if (nameEntry) { closeNameEntry(); gameView.invalidate(); return; }
@@ -1140,12 +1168,19 @@ public final class MainActivity extends Activity {
                 gameView.hideText = !gameView.hideText;
                 command("playback", "manual", null);
                 gameView.invalidate();
-            } else openSettings(preferences.getInt("settings_page", 0));
+            } else openSettings(preferredSettingsPage());
         }
         else if (mode == Mode.PAUSED && !engineFailed) resumePlayback();
         else if (mode == Mode.PAUSED) command("title", "", () -> mode = Mode.TITLE);
+        else if (lovedereMode) { lovedereNavigation = OriginalSaveMenu.Action.EXIT; gameView.invalidate(); }
         else if (douseiMode) confirmDouseiNavigation(true);
         else finish();
+    }
+
+    private void cancelLovedereNavigation() {
+        lovedereNavigation = null;
+        if (mode == Mode.PLAYING) command("pause", "0", null);
+        gameView.invalidate();
     }
 
     @Override protected void onPause() {
@@ -1199,6 +1234,7 @@ public final class MainActivity extends Activity {
         destroyed = true;
         clearSlotMenu(); clearSettings(); clearExtras();
         if (douseiFrontend != null) douseiFrontend.release();
+        if (lovedereFrontend != null) lovedereFrontend.release();
         if (movieHost != null) movieHost.close();
         historyAudio.stop();
         if (engine != null) {
@@ -1234,7 +1270,7 @@ public final class MainActivity extends Activity {
             }
         };
         private final Runnable toolsLongPress = () -> {
-            if (douseiMode && !background && !busy && !actionPending && douseiNavigation == null) {
+            if ((douseiMode || lovedereMode) && !background && !busy && !actionPending && douseiNavigation == null && lovedereNavigation == null) {
                 longPressed = true;
                 playerTools();
             }
@@ -1275,7 +1311,10 @@ public final class MainActivity extends Activity {
             ui.post(() -> {
                 if (destroyed) return;
                 if (movieHost != null) movieHost.apply(movie);
-                if (settingsMenu != null && pendingSettings.isEmpty()) settingsMenu.update(settingFlags());
+                if (settingsMenu != null && pendingSettings.isEmpty()) {
+                    settingsMenu.update(settingFlags());
+                    if (lovedereMode) settingsMenu.updateCommu(stateObject("commu"));
+                }
             });
             postInvalidate();
         }
@@ -1295,7 +1334,7 @@ public final class MainActivity extends Activity {
                 else if (extrasMenu != null) extrasMenu.draw(canvas, pressedX, pressedY);
                 else if (settingsMenu != null) {
                     settingsMenu.draw(canvas, pressedX, pressedY);
-                    if (!douseiMode) add(canvas, "安卓工具", 656, 105, 140, 28, true, MainActivity.this::playerTools);
+                    if (!douseiMode && !lovedereMode) add(canvas, "安卓工具", 656, 105, 140, 28, true, MainActivity.this::playerTools);
                 }
                 else if (historyMenu != null) historyMenu.draw(canvas, pressedX, pressedY);
                 else if (slotMenu != null) slotMenu.draw(canvas, pressedX, pressedY);
@@ -1307,6 +1346,17 @@ public final class MainActivity extends Activity {
                     canvas.restore();
                 }
                 else drawMenu(canvas);
+                if (lovedereNavigation != null) {
+                    buttons.clear();
+                    LovedereMenus.confirmation(canvas, originalAssets, paint, LovedereMenus.prompt(lovedereNavigation), false, pressedX, pressedY);
+                    hit(363, 288, 122, 38, true, () -> {
+                        OriginalSaveMenu.Action action = lovedereNavigation;
+                        lovedereNavigation = null;
+                        if (action == OriginalSaveMenu.Action.EXIT) finish();
+                        else settingsAction(action);
+                    });
+                    hit(495, 288, 122, 38, true, MainActivity.this::cancelLovedereNavigation);
+                }
                 if (douseiNavigation != null) {
                     buttons.clear();
                     originalImage(canvas, "YesNo_Base", -1, 0, 0, 255);
@@ -1325,6 +1375,7 @@ public final class MainActivity extends Activity {
         }
 
         private void drawStory(Canvas canvas) {
+            if (lovedereMode) { drawLovedereStory(canvas); return; }
             JSONObject settings = state.optJSONObject("settings");
             if (settings == null) settings = new JSONObject();
             JSONObject flags = settings.optJSONObject("flags");
@@ -1356,7 +1407,7 @@ public final class MainActivity extends Activity {
                 boolean canSave = state.optBoolean("can_save") && !engineFailed;
                 if (state.optBoolean("submenu_enabled", true)) {
                 originalButton(canvas, "sys_btn01", 0, 5, "SYSTEM", 388, 580, 72, 16,
-                    nativeReady, () -> openSettings(preferences.getInt("settings_page", 0)));
+                    nativeReady, () -> openSettings(preferredSettingsPage()));
                 originalButton(canvas, "sys_btn01", 1, 6, "Q.SAVE", 462, 580, 72, 16,
                     canSave, MainActivity.this::quickSave);
                 originalButton(canvas, "sys_btn01", 2, 7, "Q.LOAD", 536, 580, 72, 16,
@@ -1414,6 +1465,24 @@ public final class MainActivity extends Activity {
 
         private void drawMenu(Canvas canvas) {
             boolean canSave = state.optBoolean("can_save") && !busy && !engineFailed;
+            if (mode == Mode.TITLE && lovedereMode && lovedereFrontend != null) {
+                boolean extras = state.optBoolean("extras_enabled");
+                lovedereFrontend.drawTitle(canvas, pressedX, pressedY, extras);
+                for (int index = 0; index < 5; index++) {
+                    final int action = index;
+                    hit(288, 280 + 54 * index, 224, 48, index != 3 || extras, () -> {
+                        switch (action) {
+                            case 0: begin(); break;
+                            case 1: loadMenu(); break;
+                            case 2: openPlayerSettings(); break;
+                            case 3: openExtras(); break;
+                            case 4: lovedereNavigation = OriginalSaveMenu.Action.EXIT; invalidate(); break;
+                            default: break;
+                        }
+                    });
+                }
+                return;
+            }
             if (mode == Mode.TITLE && douseiMode) {
                 drawOriginalDousei(canvas);
                 return;
@@ -1428,7 +1497,7 @@ public final class MainActivity extends Activity {
                 originalButton(canvas, "t_btn", 1, 6, "继续游戏", 315, 327, 155, 54,
                     nativeReady, MainActivity.this::loadMenu);
                 originalButton(canvas, "t_btn", 2, 7, "选项设置", 315, 382, 155, 54,
-                    nativeReady, () -> openSettings(preferences.getInt("settings_page", 0)));
+                    nativeReady, () -> openSettings(preferredSettingsPage()));
                 originalButton(canvas, "t_btn", 3, 8, "附加内容", 315, 437, 155, 54,
                     nativeReady && state.optBoolean("extras_enabled"), MainActivity.this::openExtras);
                 originalButton(canvas, "t_btn", 4, 9, "游戏结束", 315, 492, 155, 54,
@@ -1479,7 +1548,7 @@ public final class MainActivity extends Activity {
             frontend.drawTitle(canvas, pressedX, pressedY, unlocked);
             hit(315, 272, 155, 54, nativeReady, MainActivity.this::begin);
             hit(315, 327, 155, 54, nativeReady, MainActivity.this::loadMenu);
-            hit(315, 382, 155, 54, nativeReady, () -> openSettings(preferences.getInt("settings_page", 0)));
+            hit(315, 382, 155, 54, nativeReady, () -> openSettings(preferredSettingsPage()));
             if (unlocked) hit(315, 437, 155, 54, nativeReady, MainActivity.this::openExtras);
             hit(315, 492, 155, 54, true, () -> confirmDouseiNavigation(true));
         }
@@ -1489,7 +1558,7 @@ public final class MainActivity extends Activity {
         }
 
         private int soundSlot(float x, float y, boolean hover) {
-            if (douseiNavigation != null || nameEntry) {
+            if (douseiNavigation != null || lovedereNavigation != null || nameEntry) {
                 for (Button button : buttons) if (button.enabled && button.bounds.contains(x, y)) return hover ? 102 : 100;
                 return -1;
             }
@@ -1497,7 +1566,7 @@ public final class MainActivity extends Activity {
             if (settingsMenu != null) return settingsMenu.soundSlot(x, y, hover);
             if (historyMenu != null) return historyMenu.soundSlot(x, y, hover);
             if (slotMenu != null) return slotMenu.soundSlot(x, y, hover);
-            for (Button button : buttons) if (button.enabled && button.bounds.contains(x, y)) return hover ? 101 : 100;
+            for (Button button : buttons) if (button.enabled && button.bounds.contains(x, y)) return hover ? (lovedereMode ? 102 : 101) : 100;
             return -1;
         }
 
@@ -1513,6 +1582,13 @@ public final class MainActivity extends Activity {
         }
 
         private void drawNameEntry(Canvas canvas) {
+            if (lovedereMode) {
+                if (lovedereFrontend != null) lovedereFrontend.drawNameEntry(canvas, pressedX, pressedY,
+                    familyField.hasFocus() ? 1 : givenField.hasFocus() ? 2 : 0);
+                hit(421, 361, 122, 38, true, MainActivity.this::confirmName);
+                hit(553, 361, 122, 38, true, () -> { closeNameEntry(); invalidate(); });
+                return;
+            }
             if (douseiMode) {
                 if (douseiFrontend != null) douseiFrontend.drawNameEntry(canvas, pressedX, pressedY);
                 hit(200, 391, 167, 43, true, MainActivity.this::confirmName);
@@ -1526,17 +1602,108 @@ public final class MainActivity extends Activity {
                 () -> { closeNameEntry(); invalidate(); });
         }
 
+        private void drawLovedereStory(Canvas canvas) {
+            JSONObject settings = state.optJSONObject("settings");
+            if (settings == null) settings = new JSONObject();
+            JSONObject flags = settings.optJSONObject("flags");
+            if (flags == null) flags = new JSONObject();
+            if (!hideText && state.optBoolean("dialogue_visible", true)) {
+                JSONArray body = state.optJSONArray("dialogue_offset"), name = state.optJSONArray("speaker_offset");
+                float dx = body == null ? -66 : body.optInt(0), dy = body == null ? -16 : body.optInt(1);
+                float nx = name == null ? 13 : name.optInt(0), ny = name == null ? -31 : name.optInt(1);
+                float windowDx = dx + 66, windowDy = dy + 16;
+                LovedereFrontend.drawWindow(canvas, originalAssets, pressedX, pressedY, lovedereTopMenu,
+                    settings.optInt("window_alpha", 217), windowDx, windowDy);
+                String dialogue = state.optString("dialogue");
+                int visible = Math.max(0, Math.min(dialogue.codePointCount(0, dialogue.length()), state.optInt("visible_chars", Integer.MAX_VALUE)));
+                dialogue = dialogue.substring(0, dialogue.offsetByCodePoints(0, visible));
+                canvas.save(); canvas.clipRect(98 + dx, 482 + dy, 798 + dx, 600);
+                storyText(canvas, dialogue, 98 + dx, 482 + dy, 700, Layout.Alignment.ALIGN_NORMAL, settings, flags);
+                canvas.restore();
+                storyText(canvas, state.optString("speaker"), nx, 442 + ny, 700, Layout.Alignment.ALIGN_NORMAL, settings, flags);
+                if (state.optBoolean("submenu_enabled", true)) {
+                    Runnable[] actions = {() -> { hideText = true; command("playback", "manual", null); },
+                        MainActivity.this::toggleSkip, MainActivity.this::toggleAuto, MainActivity.this::openHistory, MainActivity.this::openPlayerSettings};
+                    for (int index = 0; index < actions.length; index++) hit(754 + windowDx, 454 + 27 * index + windowDy, 25, 25, true, actions[index]);
+                    hit(770, 0, 30, 30, true, () -> { lovedereTopMenu = !lovedereTopMenu; invalidate(); });
+                    if (lovedereTopMenu) {
+                        Runnable[] topActions = {MainActivity.this::quickSave, MainActivity.this::quickLoad,
+                            MainActivity.this::openPlayerSettings, () -> confirmLovedere(OriginalSaveMenu.Action.PREVIOUS_CHOICE),
+                            () -> confirmLovedere(OriginalSaveMenu.Action.TITLE), () -> confirmLovedere(OriginalSaveMenu.Action.EXIT),
+                            () -> openSettings(8)};
+                        for (int index = 0; index < topActions.length; index++) {
+                            final Runnable action = topActions[index];
+                            hit(639, 12 + 33 * index, 149, 22, index != 0 || canSave(), () -> { lovedereTopMenu = false; action.run(); });
+                        }
+                    }
+                }
+            }
+            JSONArray choices = state.optJSONArray("choices");
+            if (choices != null && choices.length() > 0) {
+                int[] starts = {194, 157, 121, 84, 48};
+                int start = starts[Math.min(choices.length(), 5) - 1];
+                for (int index = 0; index < choices.length(); index++) {
+                    final int selected = index;
+                    int y = start + index * 73;
+                    originalImage(canvas, "ld_winst", -1, 100, y, 255);
+                    boolean hovered = LovedereFrontend.inside(pressedX, pressedY, 100, y, 600, 55);
+                    outlinedText(canvas, choices.optString(index), 126, y + (choices.length() == 1 ? 8 : 7), 36, 548,
+                        Layout.Alignment.ALIGN_NORMAL, hovered ? 0xfffe9497 : Color.WHITE, 0xff291e13);
+                    hit(100, y, 600, 55, true, () -> command("choose", Integer.toString(selected), null));
+                }
+            }
+            String playback = state.optString("playback", "manual");
+            if (!playback.equals("manual")) canvas.drawBitmap(originalAssets.playbackIcon(playback.startsWith("skip"),
+                android.os.SystemClock.uptimeMillis()), 411, 420, paint);
+            drawTextOverlays(canvas, flags);
+        }
+
+        private void drawTextOverlays(Canvas canvas, JSONObject flags) {
+            JSONArray overlays = state.optJSONArray("text_overlays");
+            if (overlays == null) return;
+            for (int index = 0; index < overlays.length(); index++) {
+                JSONObject overlay = overlays.optJSONObject(index);
+                if (overlay == null) continue;
+                JSONArray bounds = overlay.optJSONArray("rect");
+                if (bounds == null || bounds.length() != 4) continue;
+                int x = bounds.optInt(0), y = bounds.optInt(1), right = bounds.optInt(2), bottom = bounds.optInt(3);
+                int width = Math.min(4096, right - x);
+                if (width <= 0 || bottom <= y) continue;
+                int color = rgb(overlay.optJSONArray("color"), Color.WHITE);
+                int border = rgb(overlay.optJSONArray("border_color"), Color.BLACK);
+                TextPaint font = new TextPaint(sized(Math.max(8, Math.min(128, overlay.optInt("font_size", 28))), color));
+                font.setTypeface(Typeface.create(flags.optInt("2", 0) == 1 ? "serif" : "sans-serif", Typeface.NORMAL));
+                font.setStrokeJoin(Paint.Join.ROUND); font.setStrokeWidth(2f);
+                int effect = flags.optInt("14", 1);
+                if (effect == 2) font.setShadowLayer(2, 1.5f, 1.5f, border);
+                String value = overlay.optString("text");
+                StaticLayout text = StaticLayout.Builder.obtain(value, 0, value.length(), font, width)
+                    .setAlignment(Layout.Alignment.ALIGN_NORMAL).setLineSpacing(40f - font.getFontSpacing(), 1f).setIncludePad(false).build();
+                canvas.save(); canvas.clipRect(x, y, right, bottom); canvas.translate(x, y);
+                if (effect == 1) {
+                    font.setStyle(Paint.Style.STROKE); font.setColor(border); text.draw(canvas);
+                    font.setStyle(Paint.Style.FILL); font.setColor(color);
+                }
+                text.draw(canvas); canvas.restore();
+            }
+        }
+
+        private void confirmLovedere(OriginalSaveMenu.Action action) {
+            if (mode == Mode.PLAYING) command("pause", "1", () -> { lovedereNavigation = action; invalidate(); });
+            else { lovedereNavigation = action; invalidate(); }
+        }
+
         private void storyText(Canvas canvas, String value, float x, float y, int width,
                 Layout.Alignment alignment, JSONObject settings, JSONObject flags) {
             int color = rgb(settings.optJSONArray("text_color"), Color.WHITE);
             int border = rgb(settings.optJSONArray("border_color"), Color.BLACK);
             int effect = flags.optInt("14", 1);
-            TextPaint font = new TextPaint(sized(25f, color));
+            TextPaint font = new TextPaint(sized(lovedereMode ? 28f : 25f, color));
             font.setTypeface(Typeface.create(flags.optInt("2", 0) == 1 ? "serif" : "sans-serif", Typeface.NORMAL));
             font.setStrokeJoin(Paint.Join.ROUND); font.setStrokeWidth(2f);
             if (effect == 2) font.setShadowLayer(2, 1.5f, 1.5f, border);
             StaticLayout layout = StaticLayout.Builder.obtain(value, 0, value.length(), font, width)
-                .setAlignment(alignment).setLineSpacing(32f - font.getFontSpacing(), 1f).setIncludePad(false).build();
+                .setAlignment(alignment).setLineSpacing((lovedereMode ? 40f : 32f) - font.getFontSpacing(), 1f).setIncludePad(false).build();
             canvas.save(); canvas.translate(x, y);
             if (effect == 1) {
                 font.setStyle(Paint.Style.STROKE); font.setColor(border); layout.draw(canvas);
@@ -1636,14 +1803,17 @@ public final class MainActivity extends Activity {
                 if ((event.getButtonState() & MotionEvent.BUTTON_SECONDARY) != 0) { longPressed = true; navigateBack(); return true; }
                 touchStartX = x; touchStartY = y; pressedX = x; pressedY = y;
                 longPressed = false;
-                if (douseiMode) playUiSound(soundSlot(x, y, true));
-                boolean skipButton = x >= 761 && y >= 543 && y < 564;
+                if (douseiMode || lovedereMode) playUiSound(soundSlot(x, y, true));
+                boolean skipButton = lovedereMode ? x >= 754 && x < 779 && y >= 481 && y < 506 : x >= 761 && y >= 543 && y < 564;
                 if (mode == Mode.PLAYING && skipButton && !hideText)
                     ui.postDelayed(skipLongPress, 550);
-                if (douseiMode && douseiNavigation == null && extrasMenu == null && settingsMenu == null && slotMenu == null
-                        && historyMenu == null && !nameEntry
-                        && ((mode == Mode.TITLE && !douseiSelecting && x >= 315 && x < 470 && y >= 382 && y < 436)
-                        || (mode == Mode.PLAYING && !hideText && x >= 388 && x < 460 && y >= 580 && y < 596)))
+                boolean toolsButton = douseiMode && ((mode == Mode.TITLE && !douseiSelecting && x >= 315 && x < 470 && y >= 382 && y < 436)
+                    || (mode == Mode.PLAYING && !hideText && x >= 388 && x < 460 && y >= 580 && y < 596));
+                toolsButton |= lovedereMode && ((mode == Mode.TITLE && LovedereFrontend.inside(x, y, 288, 388, 224, 48))
+                    || (mode == Mode.PLAYING && !hideText && (LovedereFrontend.inside(x, y, 754, 562, 25, 25)
+                    || (lovedereTopMenu && LovedereFrontend.inside(x, y, 639, 78, 149, 22)))));
+                if (toolsButton && douseiNavigation == null && lovedereNavigation == null && extrasMenu == null && settingsMenu == null && slotMenu == null
+                        && historyMenu == null && !nameEntry)
                     ui.postDelayed(toolsLongPress, 650);
                 touchLastY = y; historyDragged = false;
                 if (historyMenu != null && historyMenu.begin(x, y)) historyDragged = true;
@@ -1675,7 +1845,11 @@ public final class MainActivity extends Activity {
             performClick();
             if (longPressed) return true;
             if (x < 0 || y < 0 || x >= WIDTH || y >= HEIGHT || busy || actionPending) return true;
-            if (douseiMode) playUiSound(soundSlot(x, y, false));
+            if (douseiMode || lovedereMode) playUiSound(soundSlot(x, y, false));
+            if (lovedereNavigation != null) {
+                for (Button button : buttons) if (button.bounds.contains(x, y) && button.enabled) { button.action.run(); break; }
+                return true;
+            }
             if (douseiNavigation != null) {
                 for (Button button : buttons) if (button.bounds.contains(x, y) && button.enabled) { button.action.run(); break; }
                 return true;

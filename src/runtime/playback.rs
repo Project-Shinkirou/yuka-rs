@@ -219,7 +219,9 @@ impl Runtime {
     }
 
     fn configured_auto_delay(&self) -> Duration {
-        let speed = self.global_flag(5).clamp(0, 6600) as u64;
+        let speed = self
+            .global_flag(5)
+            .clamp(0, if self.is_lovedere() { 7200 } else { 6600 }) as u64;
         let chars = if speed == 0 {
             0
         } else {

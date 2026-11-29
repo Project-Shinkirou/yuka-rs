@@ -25,7 +25,35 @@ YKC_RECORD = struct.Struct("<IIIII")
 PROFILES = {
     "loverable": ("loverable-cn", "情侣热恋中"),
     "dousei": ("dousei-cn", "同居情侣热恋中"),
+    "lovedere": ("lovedere-jp", "らぶでれーしょん！"),
 }
+
+
+def archive_names(game, profile):
+    """Keep each game's original archive names, which also identify save resources."""
+    pattern = r"DAT[0-9]+\.dat" if profile == "lovedere" else r"data[0-9]+\.ykc"
+    return sorted(path for path in game.iterdir()
+                  if path.is_file() and re.fullmatch(pattern, path.name, re.IGNORECASE))
+
+
+def display_text(game):
+    """Retain only an enabled character table from the local PC font/display shim."""
+    configuration = game / "uif_config.json"
+    if not configuration.is_file():
+        return None
+    if configuration.stat().st_size > 1024 * 1024:
+        raise ValueError("Display substitution configuration exceeds 1 MiB")
+    substitution = json.loads(configuration.read_text(encoding="utf-8-sig")).get("character_substitution", {})
+    if not isinstance(substitution, dict):
+        raise ValueError("Display substitution configuration is not an object")
+    if substitution.get("enable", False) is not True:
+        return None
+    source = substitution.get("source_characters")
+    target = substitution.get("target_characters")
+    if (not isinstance(source, str) or not isinstance(target, str) or not source
+            or len(source) != len(target) or len(source) > 65536 or len(set(source)) != len(source)):
+        raise ValueError("Display substitution needs equally sized nonempty strings and unique source characters")
+    return {"source": source, "target": target}
 
 
 def sha256_file(path):
@@ -281,7 +309,7 @@ def prepare_block_archive(source, output, previous):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("game", type=Path, help="Original directory containing data*.ykc")
+    parser.add_argument("game", type=Path, help="Original directory containing YKC resource archives")
     parser.add_argument("output", type=Path, help="Build-only assets directory outside the original game")
     parser.add_argument("--profile", choices=PROFILES, default="loverable")
     parser.add_argument("--storage", choices=("xz", "apk-blocks"), default="xz",
@@ -292,12 +320,11 @@ def main():
     output = arguments.output.resolve()
     if output == game or game in output.parents:
         parser.error("Build output must be outside the original game directory")
-    archives = sorted(
-        path for path in game.iterdir()
-        if path.is_file() and re.fullmatch(r"data[0-9]+\.ykc", path.name, re.IGNORECASE)
-    )
+    substitutions = display_text(game) if arguments.profile == "lovedere" else None
+    archives = archive_names(game, arguments.profile)
     if not archives:
-        parser.error("Original game directory contains no data*.ykc archives")
+        expected = "DAT*.dat" if arguments.profile == "lovedere" else "data*.ykc"
+        parser.error("Original game directory contains no " + expected + " archives")
     if len({path.name.lower() for path in archives}) != len(archives):
         parser.error("Archive names differ only in letter case")
     (output / "bundled").mkdir(parents=True, exist_ok=True)
@@ -325,6 +352,8 @@ def main():
     else:
         manifest = {"name": bundle_name, "id": bundle_id, "storage": "apk-blocks",
                     "blockSize": BLOCK_SIZE, "compression": "xz", "compressionLevel": BLOCK_LEVEL, "files": files}
+    if substitutions is not None:
+        manifest["displayText"] = substitutions
     temporary = manifest_path.with_suffix(".json.part")
     with temporary.open("w", encoding="utf-8", newline="\n") as target:
         json.dump(manifest, target, ensure_ascii=False, indent=2)

@@ -264,6 +264,15 @@ fn text_from_layer(layer: &NativeLayer, encoding: TextEncoding) -> Result<String
             }
         }
     }
+    // LoveDere emits LF immediately before KeyWait. Its saved cursor carries
+    // that trailing line break even though no glyph drawable occupies it.
+    if matches!(encoding, TextEncoding::ShiftJis)
+        && let Some(previous_y) = previous_y
+        && signed(&layer.header, 0x38)? > previous_y
+        && signed(&layer.header, 0x34)? <= signed(&layer.header, 0x3c)?
+    {
+        result.push('\n');
+    }
     Ok(result)
 }
 
@@ -348,6 +357,7 @@ impl Runtime {
             }
         }
         save.frames.clear();
+        write_u32(&mut save.state_header, 0x154, self.keywait_functions as u32)?;
         for activation in &self.stack {
             save.frames
                 .extend(activation.vm.export_native_frames(|script| {
@@ -402,7 +412,9 @@ impl Runtime {
             .map(|layer| Ok((signed(&layer.header, 8)?, layer)))
             .collect::<Result<BTreeMap<_, _>>>()?;
         for (&slot, layer) in &self.scene.layers {
-            if layer.source_rect.is_some() || !layer.children.is_empty() {
+            if layer.source_rect.is_some()
+                || (!layer.children.is_empty() && !(self.is_lovedere() && slot == 11))
+            {
                 return Err(
                     "native export of active cropped or child layers is unsupported".into(),
                 );
@@ -417,11 +429,24 @@ impl Runtime {
                     .ok_or("native layer has no source resource")?,
                 self.encoding,
             )?;
-            native.mask_path.clear();
-            if !matches!(slot, 13 | 14) {
+            native.mask_path = self
+                .layer_masks
+                .get(&slot)
+                .map(|path| encode_native(path, self.encoding))
+                .transpose()?
+                .unwrap_or_default();
+            if !matches!(slot, 13 | 14) && !(self.is_lovedere() && matches!(slot, 11 | 15)) {
                 native.items.clear();
             }
-            write_u32(&mut native.header, 0x0c, layer_kind(layer))?;
+            write_u32(
+                &mut native.header,
+                0x0c,
+                if self.is_lovedere() && matches!(slot, 11 | 13 | 14 | 15 | 120 | 400) {
+                    2
+                } else {
+                    layer_kind(layer)
+                },
+            )?;
             write_u32(&mut native.header, 0x20, layer.x as u32)?;
             write_u32(&mut native.header, 0x24, layer.y as u32)?;
             write_u32(
@@ -490,12 +515,22 @@ impl Runtime {
             );
             put_text(layer, text, self.encoding, name, local_offset)?;
         }
-        complete_dialogue_ui(&mut save, self.scene.dialogue_visible)?;
+        if self.is_lovedere() {
+            self.complete_lovedere_native_ui(&mut save)?;
+        } else {
+            complete_dialogue_ui(&mut save, self.scene.dialogue_visible)?;
+        }
         // Native menu settings apply to both freshly synthesized and restored UI.
         let transparency = match self.global_flag(15) {
             0 => 600,
             2 => 0,
-            _ => 150,
+            _ => {
+                if self.is_lovedere() {
+                    300
+                } else {
+                    150
+                }
+            }
         };
         let rgb = self.settings().text_color;
         let color = u32::from(rgb[0]) | u32::from(rgb[1]) << 8 | u32::from(rgb[2]) << 16;
@@ -533,7 +568,11 @@ impl Runtime {
         save.state_extra_strings[1] = encode_native(&self.page_voice_paths, self.encoding)?;
         self.native_selection.write(&mut save.state_header)?;
         save.comment = comment;
-        save.thumbnail = super::native_thumbnail::thumbnail(&self.scene);
+        save.thumbnail = if self.is_lovedere() {
+            super::native_thumbnail::thumbnail_size(&self.scene, 80, 60)
+        } else {
+            super::native_thumbnail::thumbnail(&self.scene)
+        };
         let timer_now = self.paused_at.unwrap_or_else(Instant::now);
         for id in 0..16 {
             let elapsed = self.timers.get(&id).map_or(0, |start| {
@@ -574,6 +613,7 @@ impl Runtime {
             self.page_limit,
         )?;
         replacement.stack.clear();
+        replacement.keywait_functions = read_u32(&save.state_header, 0x154)? as i32;
         let last = save.frames.len() - 1;
         for (index, frame) in save.frames.iter().enumerate() {
             let vm = Vm::from_native_frame(
@@ -659,10 +699,16 @@ impl Runtime {
                     format!("native layer {slot} has unsupported subtractive color").into(),
                 );
             }
-            if !native.items.is_empty() && !matches!(slot, 13 | 14) {
+            let menu_sprites = replacement.is_lovedere()
+                && matches!(slot, 11 | 15)
+                && native
+                    .items
+                    .iter()
+                    .all(|item| read_u32(&item.header, 8).ok() == Some(1));
+            if !native.items.is_empty() && !matches!(slot, 13 | 14) && !menu_sprites {
                 return Err(format!("native layer {slot} has unsupported drawables").into());
             }
-            let path_bytes = if native.mask_path.is_empty() {
+            let path_bytes = if native.mask_path.is_empty() || replacement.is_lovedere() {
                 &native.image_path
             } else {
                 &native.mask_path
@@ -671,7 +717,11 @@ impl Runtime {
             if !native.mask_path.is_empty() && !resource.to_ascii_lowercase().ends_with(".ykg") {
                 return Err("only verified native YKG external images are supported".into());
             }
-            let image = if resource.is_empty() {
+            let mask = native_text(&native.mask_path, self.encoding)?;
+            let image = if replacement.is_lovedere() && !mask.is_empty() {
+                replacement.layer_masks.insert(slot, mask.clone());
+                lovedere::external_mask_image(&mut replacement.resources, &resource, &mask)?
+            } else if resource.is_empty() {
                 Arc::new(RgbaImage::new(1, 1))
             } else {
                 replacement.resources.image(&resource)?

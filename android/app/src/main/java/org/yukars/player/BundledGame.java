@@ -36,6 +36,7 @@ final class BundledGame {
         final String name;
         final boolean requiresPreparedResources;
         final boolean directApk;
+        final JSONObject displayText;
         final List<Resource> files = new ArrayList<>();
         long bytes;
 
@@ -51,6 +52,7 @@ final class BundledGame {
                 if (!(storage.equals("extracted") || storage.equals("apk-blocks")))
                     throw new IOException("游戏资源清单存储方式无效");
                 directApk = storage.equals("apk-blocks");
+                displayText = json.optJSONObject("displayText");
                 if (directApk && requiresPreparedResources)
                     throw new IOException("APK 内按需资源不能使用不含资源的更新包");
                 if (!id.matches("[a-z0-9][a-z0-9-]{0,63}") || name.isEmpty())
@@ -96,7 +98,7 @@ final class BundledGame {
             metadataAsset = json.optString("metadataAsset", "");
             metadataSize = json.optLong("metadataSize", 0);
             metadataSha256 = json.optString("metadataSha256", "").toLowerCase(Locale.ROOT);
-            if (!name.matches("data[0-9]+\\.ykc") || size <= 0 || !sha256.matches("[0-9a-f]{64}")
+            if (!isArchiveName(name) || size <= 0 || !sha256.matches("[0-9a-f]{64}")
                 || !(encoding.equals("raw") || encoding.equals("xz") || encoding.equals("apk-blocks"))
                 || (encoding.equals("apk-blocks") && (encodedSize <= 0 || !encodedSha256.matches("[0-9a-f]{64}")))
                 || (encoding.equals("apk-blocks") && (metadataSize <= 0 || metadataSize > 16 * 1024 * 1024
@@ -113,6 +115,10 @@ final class BundledGame {
     }
 
     private BundledGame() {}
+
+    static boolean isArchiveName(String name) {
+        return name.matches("(?i)(?:data[0-9]+\\.ykc|dat[0-9]+\\.dat)");
+    }
 
     static boolean available(AssetManager assets) throws IOException {
         String[] root = assets.list("");
@@ -175,7 +181,7 @@ final class BundledGame {
         Iterator<String> names = receipt.keys();
         while (names.hasNext()) {
             String name = names.next();
-            if (name.matches("data[0-9]+\\.ykc") && !currentNames.contains(name)) obsolete.add(name);
+            if (isArchiveName(name) && !currentNames.contains(name)) obsolete.add(name);
         }
         for (String name : obsolete) {
             Files.deleteIfExists(new File(directory, name).toPath());

@@ -791,12 +791,21 @@ impl Default for SystemDat {
 }
 
 impl SystemDat {
+    /// Yuka's earlier LoveDere build predates the trailing window-size fields.
+    pub fn lovedere() -> Self {
+        let mut system = Self::default();
+        system.header.truncate(0x68);
+        system.header[0x10..0x14].copy_from_slice(&0x68u32.to_le_bytes());
+        system
+    }
+
     pub fn parse(bytes: &[u8]) -> Result<Self> {
-        if read_u32(bytes, 0x10)? != 0x7c {
+        let header_size = read_u32(bytes, 0x10)? as usize;
+        if !matches!(header_size, 0x68 | 0x7c) {
             return Err("unsupported native System.dat header".into());
         }
         let header = bytes
-            .get(..0x7c)
+            .get(..header_size)
             .ok_or("truncated System.dat header")?
             .to_vec();
         let mut system = Self {
@@ -814,7 +823,9 @@ impl SystemDat {
         Ok(system)
     }
     fn encode(&self) -> Result<Vec<u8>> {
-        if self.header.len() != 0x7c {
+        if !matches!(self.header.len(), 0x68 | 0x7c)
+            || read_u32(&self.header, 0x10)? as usize != self.header.len()
+        {
             return Err("invalid native System.dat header size".into());
         }
         let mut header = self.header.clone();
@@ -824,7 +835,7 @@ impl SystemDat {
         write_pair(&mut header, 0x50, strings)?;
         write_pair(&mut header, 0x20, append(&mut bytes, &self.fonts)?)?;
         write_pair(&mut header, 0x44, append(&mut bytes, &self.tail)?)?;
-        bytes[..0x7c].copy_from_slice(&header);
+        bytes[..header.len()].copy_from_slice(&header);
         Ok(bytes)
     }
     pub fn to_bytes(&self) -> Result<Vec<u8>> {

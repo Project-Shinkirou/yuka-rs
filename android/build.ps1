@@ -46,6 +46,11 @@ if ($bundled) {
             $apkPrefix = 'Dousei-Loverable-Yuka-Rs'
             $outputName = 'package-dousei'
         }
+        'lovedere-jp' {
+            $applicationId = 'org.yukars.lovedere'
+            $apkPrefix = 'Lovedere-Yuka-Rs'
+            $outputName = 'package-lovedere'
+        }
         default { throw 'Unsupported game bundle profile' }
     }
     if (@($bundle.files).Count -eq 0 -or [string]::IsNullOrWhiteSpace($bundle.name)) {
@@ -66,12 +71,16 @@ if ($CheckTools) {
     $tools
     return
 }
-if ($bundled -and $bundle.id -ceq 'dousei-cn' -and [string]::IsNullOrWhiteSpace($IconExecutable)) {
-    throw 'The Dousei APK requires -IconExecutable pointing to the original game EXE.'
+if ($bundled -and $bundle.id -cin @('dousei-cn', 'lovedere-jp') -and [string]::IsNullOrWhiteSpace($IconExecutable)) {
+    throw 'This game APK requires -IconExecutable pointing to the original game EXE.'
 }
 if ($bundled -and $bundle.id -ceq 'dousei-cn' -and $IconResourceId -eq 0) {
     # This game's large icon differs from its PC window icon; retain the window artwork.
     $IconResourceId = 5
+}
+if ($bundled -and $bundle.id -ceq 'lovedere-jp' -and $IconResourceId -eq 0) {
+    # LoveDere.exe group 220 contains only RT_ICON 1, its original 32x32 window artwork.
+    $IconResourceId = 1
 }
 $signingDirectory = Join-Path $project 'bin'
 $delivery = if ([string]::IsNullOrWhiteSpace($ApkOutputDirectory)) { $signingDirectory }
@@ -119,11 +128,16 @@ if ($bundled) {
     }
     $bundleFiles += [PSCustomObject]@{Source=$bundleJson; Entry='assets/bundled-game.json'; Compression=[IO.Compression.CompressionLevel]::Optimal}
     $metadataBytes = 0L
+    $archiveNamePattern = if ($bundle.id -ceq 'lovedere-jp') { '^DAT[0-9]+\.dat$' } else { '^data[0-9]+\.ykc$' }
+    $archiveNames = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($file in $bundle.files) {
+        if ($file.name -notmatch $archiveNamePattern -or -not $archiveNames.Add([string]$file.name)) {
+            throw 'Game archives must have unique original filenames matching the bundle profile'
+        }
         if ($bundleStorage -ceq 'apk-blocks') {
-            if ($file.name -cnotmatch '^data[0-9]+\.ykc$' -or $file.encoding -cne 'apk-blocks' -or
+            if ($file.encoding -cne 'apk-blocks' -or
                     $file.asset -cne ('bundled/' + $file.name + '.ykb')) {
-                throw 'APK block assets must be matching bundled/dataNN.ykc.ykb containers'
+                throw 'APK block assets must match their original archive names'
             }
             if ($file.metadataAsset -cne ('bundled/' + $file.name + '.yki') -or
                     $file.metadataSize -lt 32 -or $file.metadataSize -gt 16MB -or
@@ -139,7 +153,7 @@ if ($bundled) {
             }
             $metadataBytes += [long]$file.metadataSize
             $bundleFiles += [PSCustomObject]@{Source=$metadataSource; Entry=('assets/' + $file.metadataAsset); Compression=[IO.Compression.CompressionLevel]::NoCompression}
-        } elseif ($file.asset -notmatch '^bundled/data[0-9]+\.ykc\.xz$' -or $file.encoding -cne 'xz') {
+        } elseif ($file.asset -cne ('bundled/' + $file.name + '.xz') -or $file.encoding -cne 'xz') {
             throw 'Bundle assets must be XZ-encoded YKC archives'
         }
         if ($ThinUpdate) { continue }
