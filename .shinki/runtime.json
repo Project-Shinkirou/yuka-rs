@@ -1,0 +1,7 @@
+{
+  "display_name": "Yuka RS",
+  "android_context": "optional",
+  "implementations": [
+    {"plugin_id": "yuka-rs", "family_id": "yuka-system"}
+  ]
+}
