@@ -48,6 +48,8 @@ fn source(root: &Path, resource: &str) -> Result<PathBuf> {
 }
 
 enum Decoder {
+    #[cfg(target_os = "emscripten")]
+    Browser(shinki_emu_sdk::video::BrowserMovieDecoder, Option<PathBuf>),
     Mpeg(Box<MpegProgramStreamDecoder>),
     #[cfg(windows)]
     Platform(shinki_emu_sdk::video::VideoDecoderWorker, bool),
@@ -62,7 +64,7 @@ impl Decoder {
             sample_rate: 48000,
             channels: 2,
         };
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "emscripten"))]
         {
             // AndroidMovieHost.localMovie preference for optional user-supplied replacements.
             let path = Path::new(resource);
@@ -74,6 +76,18 @@ impl Decoder {
                 format!("movies/{base}.mp4"),
                 path.with_extension("mp4").to_string_lossy().into_owned(),
             ] {
+                #[cfg(target_os = "emscripten")]
+                if let Ok(index) = std::fs::read_to_string(root.join(".mp4-paths")) {
+                    let mut matches = index.lines().filter(|p| p.eq_ignore_ascii_case(&candidate));
+                    if let Some(name) = matches.next()
+                        && matches.next().is_none()
+                        && let Ok(reader) =
+                            shinki_emu_sdk::video::BrowserMovieDecoder::open(name, limits, 1)
+                    {
+                        return Ok(Self::Browser(reader, source(root, resource).ok()));
+                    }
+                }
+                #[cfg(windows)]
                 if let Ok(path) = source(root, &candidate) {
                     if path.metadata()?.len() > limits.max_encoded_bytes as u64 {
                         return Err("movie exceeds CoreKit limit".into());
@@ -89,7 +103,10 @@ impl Decoder {
                 }
             }
         }
-        let mut reader = MpegProgramStreamDecoder::open(&source(root, resource)?, limits, audio)?;
+        Self::mpeg(&source(root, resource)?, limits, audio)
+    }
+    fn mpeg(path: &Path, limits: VideoLimits, audio: AudioOutputFormat) -> Result<Self> {
+        let mut reader = MpegProgramStreamDecoder::open(path, limits, audio)?;
         if !matches!(reader.poll()?, Some(DecodeCompletion::Opened(_))) {
             return Err("movie did not open".into());
         }
@@ -97,6 +114,49 @@ impl Decoder {
     }
     fn batch(&mut self) -> Result<Option<DecodeCompletion>> {
         match self {
+            #[cfg(target_os = "emscripten")]
+            Self::Browser(reader, fallback) => {
+                let mut ready = Vec::new();
+                let mut drained = false;
+                for _ in 0..4 {
+                    match reader.poll() {
+                        Ok(Some(DecodeCompletion::Packets { packets, eof })) => {
+                            if !packets.is_empty() {
+                                *fallback = None;
+                            }
+                            ready.extend(packets);
+                            if eof {
+                                drained = true;
+                                break;
+                            }
+                        }
+                        Ok(_) => break,
+                        Err(e) => {
+                            let Some(path) = fallback.take() else {
+                                return Err(e.into());
+                            };
+                            *self = Self::mpeg(
+                                &path,
+                                VideoLimits {
+                                    max_video_frame_bytes: 16 * 1024 * 1024,
+                                    ..Default::default()
+                                },
+                                AudioOutputFormat {
+                                    sample_rate: 48000,
+                                    channels: 2,
+                                },
+                            )?;
+                            return Ok(None);
+                        }
+                    }
+                }
+                Ok(
+                    (drained || !ready.is_empty()).then_some(DecodeCompletion::Packets {
+                        packets: ready,
+                        eof: drained,
+                    }),
+                )
+            }
             Self::Mpeg(reader) => {
                 reader.request_next(8, 16 * 1024 * 1024)?;
                 Ok(reader.poll()?)

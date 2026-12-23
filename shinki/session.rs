@@ -326,7 +326,9 @@ impl Driver {
                     Command::Move(n) => (None, None, n),
                     _ => return Ok(true),
                 };
-                if player.menu.name_hit(point) {
+                let ld_start = player.menu.ld_name(point, index, delta);
+                let mut confirmed = false;
+                if ld_start || player.menu.name_hit(point) {
                     let mut name = player.runtime.player_name();
                     if let Some(family) = prompt_name(&shared.services, "姓", &name.family)
                         && let Some(given) = prompt_name(&shared.services, "名", &name.given)
@@ -334,11 +336,14 @@ impl Driver {
                         name.family = family;
                         name.given = given;
                         if player.runtime.set_player_name(name).is_ok() {
+                            confirmed = true;
                             player.runtime.flush_native_globals()?;
                         }
                     }
                     *dirty = true;
-                    return Ok(true);
+                    if !ld_start || !confirmed {
+                        return Ok(true);
+                    }
                 }
                 if player
                     .menu

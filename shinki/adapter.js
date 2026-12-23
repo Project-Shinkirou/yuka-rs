@@ -1,8 +1,9 @@
-// Append after CoreKit bindings.js and portable.js. One module per game.
+import {installMovie} from 'corekit-movie'
 export function open(module, query, host) {
   const m = module.instance()
   const fs = m.FS
   if (!fs || m.yukaMounted) throw Error("A fresh Emscripten FS is required")
+  installMovie(m, host)
   m.yukaMounted = true
   fs.mkdir("/game")
   fs.mkdir("/user")
@@ -26,6 +27,9 @@ export function open(module, query, host) {
       return n
     }}
   }
+  const names = host.paths.filter(path => /\.mp4$/i.test(path) &&
+    !/[\\:\0\r\n]/.test(path) && path.split('/').every(s=>s && s!=='.' && s!=='..'))
+  if (names.length) fs.writeFile('/game/.mp4-paths', new TextEncoder().encode(names.join('\n')))
   // The host supplies a licensed CJK font. Never persist it with saves.
   let font = host.yukaFont
   if (!(font instanceof Uint8Array)) {

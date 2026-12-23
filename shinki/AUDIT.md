@@ -1,5 +1,5 @@
 # Yuka port audit
-Upstream https://github.com/kesmeey/YUka-Rs 276b1b2bb5622379e2e64c96615d12d0dd063471 (0.3.1 GPL-3.0-only). Preserve LICENSE, THIRD_PARTY_NOTICES.md and corresponding source. Development candidate. CoreKit c727bf162d479431254d859184dfad5d27778a6a v4 layout 2. Plugin yuka-rs / yuka-system.
+Upstream https://github.com/kesmeey/YUka-Rs 276b1b2bb5622379e2e64c96615d12d0dd063471 (0.3.1 GPL-3.0-only). Preserve LICENSE, THIRD_PARTY_NOTICES.md and corresponding source. Development candidate. CoreKit 15f329c33caa331a643a5fb3f138f2b5833faded v4 layout 2. Plugin yuka-rs / yuka-system.
 No numbered DAT, YKC or YKS samples found in the local library. No original, standalone or packaged gameplay comparison possible. No measured game branch totals.
 
 |Path|Upstream baseline|Host gap|
@@ -15,11 +15,11 @@ No numbered DAT, YKC or YKS samples found in the local library. No original, sta
 ## Build and review
 
 Use PowerShell 7 and the reviewed CoreKit checkout. From the producer root run
-`./shinki/build.ps1 -Kit ../.worktrees/codex/corekit-portable` for Windows x64 or append
+`./shinki/build.ps1 -Kit ../.worktrees/codex/corekit-new-media` for Windows x64 or append
 `-Web` for Emscripten. Each invocation takes the workspace shinki-new-build.lock
 with FileShare.None, releases only its own handle, and uses offline Cargo -j2.
 Run `node shinki/worker-test.mjs` and
-`python -B shinki/verify.py ../.worktrees/codex/corekit-portable` for metadata checks.
+`python -B shinki/verify.py ../.worktrees/codex/corekit-new-media` for metadata checks.
 After a verified build, `python shinki/package.py x86_64-pc-windows-msvc` or
 `python shinki/package.py wasm32-unknown-emscripten` creates a local-only
 ZIP in shinki/target. No release identity, receipt or publication is implied.
@@ -79,7 +79,7 @@ same dispatcher in the native worker and cooperative Web pump.
 |Original path|Candidate mapping|Remaining gap|
 |---|---|---|
 |FdOriginalFrontend and MainActivity.drawOriginalDousei|Original YKG title, five hero buttons and three variants each, Runtime::restart_dousei, play_title_audio and play_route_audio|Name changes require WindowService WINDOW_MODAL with MODAL_TEXT_INPUT. Web lacks the modal provider.|
-|LovedereFrontend.drawTitle|Original title sprites and action geometry, VM restart, original global flags|Name dialog, full gallery and original pause/settings skins missing.|
+|LovedereFrontend.drawTitle|Original title sprites and action geometry, VM restart, original global flags|Native WindowService prompts before New Game. Five-page CG and replay catalogue, music, hair and costume controls follow LovedereExtrasMenu. LovedereSettingsMenu flag groups and detents use desktop menu rendering. Web lacks the name prompt. Original settings skins, hover and fullscreen controls remain host gaps.|
 |DouseiExtrasMenu|Original page, style, thumbnail, music, image and replay calls. Runtime::extras_info and extras_image enforce original progress.|Hover, navigation confirmations and complete replay return flow unverified.|
 |Settings|Runtime::update_settings for text and automatic wait values within profile ranges|Other options remain upstream-only.|
 |Runtime::movie_request|Wait until completion, pass request ID to complete_movie once on EOF, skip or error. Pause suspends pulls. Reuse the same PCM producer for audio and video.|Decoder availability varies by host. No real movie observed.|
@@ -97,10 +97,25 @@ Windows delegates these to VideoDecoderWorker::open_preferred_bytes with
 the SDK's private temporary staging, automatic cleanup and platform fallback.
 video/platform.rs requires a PlatformHostClient outside Windows. The v4
 OpenRequest has no such service and the browser bridge cannot spawn that
-decoder thread. A shared cooperative MP4 provider would need a bounded
-readAt source, audio format, PTS-stamped decoded packets, cancellation and
-generation-aware drain. Keep that contract in CoreKit for all producers.
-Web uses only the synchronous PS decoder and its existing worklet feedback.
+decoder thread. Web uses CoreKit browser-movie instead. The Worker bundles
+installMovie, indexes only granted MP4 names and feeds BrowserMovieDecoder
+via synchronous readAt. Pull up to four packets per tick, yield on pending,
+use PCM generation 1 and drop on cancellation. Fall back to the original
+MPEG PS before the first MP4 packet on unsupported open. No mid-stream
+restart, seeking, archive MP4 access or sample-rate conversion. Only
+48 kHz mono/stereo audio is accepted and output is stereo. Video-only
+sources still use the existing PCM clock.
+
+Use a clean checkout of the pinned kit. Set COREKIT_MOVIE_TOOLS to the
+directory containing package-lock.json and node_modules installed by
+npm install --ignore-scripts --no-audit --no-fund --save-exact mediabunny@1.66.8 esbuild@0.25.12
+(default KIT/target/movie). Web builds run bundle.cjs before worker-test.mjs.
+The ZIP includes Mediabunny MPL-2.0 license, package metadata and source.
+check_web.py requires ffmpeg and Chrome. It opens the packaged adapter
+up to the session boundary, then exercises its JS service with generated
+one-second H.264 B-frame MP4 clips with AAC and without audio. It checks
+cancellation, BGRA, PTS and drain in memory without opening a device.
+It does not run the Rust movie loop or verify audiovisual sync in a game.
 No APK manifest, Android MediaPlayer, system browser, external transcoder,
 game-specific replacement movie or private host service is introduced.
 

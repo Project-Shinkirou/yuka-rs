@@ -1,6 +1,6 @@
 // Exercise only path grants, persistence and bridge options. No game or VM.
 import assert from 'node:assert/strict'
-import {open} from './adapter.js'
+import {open} from './target/adapter.mjs'
 const directories = new Map()
 const files = new Map()
 const entries = []

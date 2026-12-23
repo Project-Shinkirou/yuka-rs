@@ -21,6 +21,7 @@ pub(crate) struct Frontend {
     track: usize,
     tracks: usize,
     gallery: Gallery,
+    settings_page: usize,
     pub(crate) name_input: bool,
     pub(crate) replaced: bool,
 }
@@ -87,6 +88,7 @@ impl Frontend {
             track: 1,
             tracks: 0,
             gallery: Gallery::default(),
+            settings_page: 0,
             name_input: false,
             replaced: false,
         };
@@ -100,6 +102,31 @@ impl Frontend {
     }
     fn original(&self) -> bool {
         (self.fd || self.ld) && self.ui.screen == Screen::Title
+    }
+    pub(crate) fn ld_name(&self, p: Option<(f32, f32)>, index: Option<usize>, delta: i32) -> bool {
+        self.name_input
+            && self.ld
+            && self.original()
+            && self.panel == Panel::Normal
+            && delta == 0
+            && p.map_or_else(
+                || index.unwrap_or(self.ui.selected) == 0,
+                |(x, y)| hit_strip(x, y, (288, 280), (0, 54), (224, 48), 1).is_some(),
+            )
+    }
+    // LovedereSettingsMenu page order. Fullscreen (-1) belongs to the host.
+    fn ld_options(&self) -> &'static [i32] {
+        const PAGES: [&[i32]; 8] = [
+            &[10, 11, 15],
+            &[4, 3, 13, 5, 12],
+            &[2, 14],
+            &[20, 21],
+            &[32, 30, 31],
+            &[22, 24, 25, 23],
+            &[26, 27],
+            &[28, 29],
+        ];
+        PAGES[self.settings_page]
     }
     pub(crate) fn name_hit(&self, p: Option<(f32, f32)>) -> bool {
         self.name_input
@@ -200,6 +227,29 @@ impl Frontend {
     }
     fn items(&self, rt: &Runtime, dir: &Path) -> Vec<MenuItem> {
         let labels = match self.panel {
+            Panel::Settings if self.ld => {
+                let mut rows: Vec<String> = self
+                    .ld_options()
+                    .iter()
+                    .map(|&flag| {
+                        let label = match flag {
+                            4 => "Text delay",
+                            5 => "Auto delay",
+                            20 => "BGM",
+                            21 => "SE",
+                            32 => "Voices",
+                            30 => "Voice group 1",
+                            31 => "Voice group 2",
+                            22..=29 => "Voice",
+                            _ => "Option",
+                        };
+                        format!("{label} [{flag}]   {}", rt.global_flag(flag))
+                    })
+                    .collect();
+                rows.push(format!("Next page ({}/8)", self.settings_page + 1));
+                rows.push("Back".into());
+                rows
+            }
             Panel::Settings => vec![
                 format!("文字速度   {} ms", rt.global_flag(4)),
                 format!("自动等待   {} ms", rt.global_flag(5)),
@@ -372,6 +422,28 @@ impl Frontend {
                 self.panel = Panel::Normal;
                 self.ui.enter(Screen::Playing);
             }
+            Panel::Settings if self.ld => {
+                let options = self.ld_options();
+                if i == options.len() {
+                    self.settings_page = (self.settings_page + 1) % 8;
+                    self.ui.selected = 0;
+                } else if let Some(&flag) = options.get(i) {
+                    let choices: &[i32] = match flag {
+                        4 => &[54, 48, 42, 36, 30, 24, 18, 12, 6, 0],
+                        5 => &[7200, 6400, 5600, 4800, 4000, 3200, 2400, 1600, 800, 0],
+                        20..=32 => &[0, 200, 300, 400, 500, 600, 700, 800, 900, 1000],
+                        10 | 14 | 15 => &[0, 1, 2],
+                        _ => &[0, 1],
+                    };
+                    let next = choices
+                        .iter()
+                        .position(|v| *v == rt.global_flag(flag))
+                        .map_or(0, |i| (i + 1) % choices.len());
+                    rt.update_settings(BTreeMap::from([(flag, choices[next])]))?;
+                } else {
+                    self.back(rt)?;
+                }
+            }
             Panel::Settings => {
                 if i == 2 {
                     self.back(rt)?;
@@ -429,7 +501,18 @@ impl Frontend {
                             rt.extras_music(self.track as i32)?;
                             self.panel = Panel::Gallery;
                         } else {
-                            self.panel = Panel::Music;
+                            if info.pages.len() == 5 && info.music_tracks == 20 {
+                                self.gallery = Gallery {
+                                    ld: true,
+                                    track: self.track,
+                                    playing: true,
+                                    ..Default::default()
+                                };
+                                rt.extras_music(self.track as i32)?;
+                                self.panel = Panel::Gallery;
+                            } else {
+                                self.panel = Panel::Music;
+                            }
                         }
                         self.ui.selected = 0;
                     }
@@ -470,6 +553,10 @@ pub(crate) fn quick_name(directory: &Path) -> Option<&'static str> {
 // DouseiExtrasMenu uses catalogue IDs and progress gates from the original scripts.
 #[derive(Default)]
 struct Gallery {
+    ld: bool,
+    hair: usize,
+    costume: usize,
+    selected: bool,
     page: usize,
     style: usize,
     track: usize,
@@ -512,40 +599,89 @@ impl Gallery {
             );
             Ok(())
         }
-        image(
-            rt,
-            &mut scene,
-            &format!("cg_base0{}", self.page + 1),
-            -1,
-            0,
-            0,
-        )?;
-        for i in 0..info.pages.len() as i32 {
-            image(rt, &mut scene, "page_btn", i, 48 + 115 * i, 21)?;
-        }
-        image(rt, &mut scene, "to_title", self.page as i32, 0, 524)?;
-        for i in 0..3 {
+        if self.ld {
+            let c = self.page as i32;
+            image(rt, &mut scene, &format!("cgmode_bace0{}", c + 1), -1, 0, 0)?;
+            image(rt, &mut scene, "cgbgm_mdr", -1, 25, 451)?;
+            for p in 0..5 {
+                if p != c {
+                    image(
+                        rt,
+                        &mut scene,
+                        "cgmode_bt01",
+                        c * 8 + (p - i32::from(p > c)) * 2 + 1,
+                        11 + p * 121,
+                        13,
+                    )?;
+                }
+            }
+            image(rt, &mut scene, "cgmode_bt02", c * 2, 657, 550)?;
+            if c != 4 {
+                for i in 0..3 {
+                    image(
+                        rt,
+                        &mut scene,
+                        "cgmode_bt03",
+                        i * 2 + i32::from(self.hair == i as usize),
+                        633,
+                        16 + i * 24,
+                    )?;
+                }
+                if c != 0 {
+                    image(
+                        rt,
+                        &mut scene,
+                        "cgmode_bt03",
+                        8 + i32::from(self.costume == 0),
+                        633,
+                        88,
+                    )?;
+                    image(
+                        rt,
+                        &mut scene,
+                        "cgmode_bt03",
+                        6 + i32::from(self.costume == 1),
+                        633,
+                        112,
+                    )?;
+                }
+            }
+        } else {
             image(
                 rt,
                 &mut scene,
-                "Type",
-                i + if self.style == i as usize { 3 } else { 0 },
-                421 + 104 * i,
-                299,
-            )?;
-        }
-        for i in 0..15 {
-            image(
-                rt,
-                &mut scene,
-                "NoData",
+                &format!("cg_base0{}", self.page + 1),
+                -1,
                 0,
-                65 + i % 6 * 114,
-                84 + i / 6 * 89,
+                0,
             )?;
-        }
-        for i in 0..4 {
-            image(rt, &mut scene, "NoData", 0, 293 + 114 * i, 351)?;
+            for i in 0..info.pages.len() as i32 {
+                image(rt, &mut scene, "page_btn", i, 48 + 115 * i, 21)?;
+            }
+            image(rt, &mut scene, "to_title", self.page as i32, 0, 524)?;
+            for i in 0..3 {
+                image(
+                    rt,
+                    &mut scene,
+                    "Type",
+                    i + if self.style == i as usize { 3 } else { 0 },
+                    421 + 104 * i,
+                    299,
+                )?;
+            }
+            for i in 0..15 {
+                image(
+                    rt,
+                    &mut scene,
+                    "NoData",
+                    0,
+                    65 + i % 6 * 114,
+                    84 + i / 6 * 89,
+                )?;
+            }
+            for i in 0..4 {
+                image(rt, &mut scene, "NoData", 0, 293 + 114 * i, 351)?;
+            }
         }
         for (entries, offset) in [(&page.images, 0), (&page.scenes, 19)] {
             for entry in entries {
@@ -556,6 +692,32 @@ impl Gallery {
                     entry.y,
                 );
             }
+        }
+        if self.ld {
+            if self.selected {
+                image(
+                    rt,
+                    &mut scene,
+                    "cgbgm_title",
+                    self.track as i32 - 1,
+                    40,
+                    460,
+                )?;
+            }
+            for i in 0..20 {
+                image(
+                    rt,
+                    &mut scene,
+                    "cgbgm_bt01",
+                    i + 20 * i32::from(self.selected && i + 1 == self.track as i32),
+                    29 + i * 29,
+                    502,
+                )?;
+            }
+            for i in 0..4 {
+                image(rt, &mut scene, "cgbgm_bt02", i, 385 + i * 57, 452)?;
+            }
+            return Ok(scene);
         }
         image(rt, &mut scene, "bgm_win", 0, 301, 556)?;
         if self.track > 0 {
@@ -592,16 +754,44 @@ impl Gallery {
         }
         let info = rt.extras_info()?;
         let hit = |a, b, w, h| hit_strip(x, y, (a, b), (0, 0), (w, h), 1).is_some();
-        if let Some(i) = hit_strip(x, y, (48, 21), (115, 0), (110, 32), info.pages.len()) {
-            self.page = i;
-            return Ok(false);
-        }
-        if hit(0, 524, 120, 60) {
-            return Ok(true);
-        }
-        if let Some(i) = hit_strip(x, y, (421, 299), (104, 0), (100, 24), 3) {
-            self.style = i;
-            return Ok(false);
+        if self.ld {
+            if hit(657, 550, 143, 50) {
+                return Ok(true);
+            }
+            if let Some(p) = hit_strip(x, y, (11, 13), (121, 0), (121, 51), 5) {
+                self.page = p;
+            } else if self.page != 4
+                && (633.0..789.0).contains(&x)
+                && y >= 16.0
+                && y < if self.page == 0 { 84.0 } else { 132.0 }
+            {
+                let i = ((y - 16.0) / 24.0) as usize;
+                if i < 3 {
+                    self.hair = i;
+                } else {
+                    self.costume = i - 3;
+                }
+                self.style = self.hair + if self.page == 0 { 0 } else { 3 * self.costume };
+                return Ok(false);
+            } else {
+                self.style = match self.page {
+                    0 => self.hair,
+                    4 => 0,
+                    _ => self.hair + 3 * self.costume,
+                };
+            }
+        } else {
+            if let Some(i) = hit_strip(x, y, (48, 21), (115, 0), (110, 32), info.pages.len()) {
+                self.page = i;
+                return Ok(false);
+            }
+            if hit(0, 524, 120, 60) {
+                return Ok(true);
+            }
+            if let Some(i) = hit_strip(x, y, (421, 299), (104, 0), (100, 24), 3) {
+                self.style = i;
+                return Ok(false);
+            }
         }
         let page = info.pages.get(self.page).ok_or("missing gallery page")?;
         for entry in &page.scenes {
@@ -622,11 +812,19 @@ impl Gallery {
         }
         let mut selected = None;
         for i in 0..info.music_tracks as i32 {
-            if hit(151 + 30 * (i % 20), if i < 20 { 492 } else { 522 }, 28, 28) {
+            if if self.ld {
+                hit(29 + i * 29, 502, 28, 37)
+            } else {
+                hit(151 + 30 * (i % 20), if i < 20 { 492 } else { 522 }, 28, 28)
+            } {
                 selected = Some(i as usize + 1);
             }
         }
-        if let Some(control) = hit_strip(x, y, (511, 522), (60, 0), (58, 28), 4) {
+        if let Some(control) = if self.ld {
+            hit_strip(x, y, (385, 452), (57, 0), (52, 40), 4)
+        } else {
+            hit_strip(x, y, (511, 522), (60, 0), (58, 28), 4)
+        } {
             selected = Some(match control {
                 0 => self.track.max(1),
                 1 => 0,
@@ -644,6 +842,7 @@ impl Gallery {
             rt.extras_music(track as i32)?;
             self.playing = track != 0;
             if self.playing {
+                self.selected = true;
                 self.track = track;
             }
         }

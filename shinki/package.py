@@ -42,7 +42,11 @@ if web:
     files[library] = (directory/"core.wasm").read_bytes()
     assert files[library].startswith(b"\x00asm\x01\0\0\0")
     files["bindings.js"] = (directory/"module.mjs").read_bytes()
-    files["adapter.js"] = (here/"adapter.js").read_bytes()
+    files["adapter.js"] = (build/"adapter.mjs").read_bytes()
+    for path in (build/"mediabunny").rglob("*"):
+        if path.is_file():
+            files["licenses/mediabunny-1.66.8/"+path.relative_to(build/"mediabunny").as_posix()]=path.read_bytes()
+    assert "licenses/mediabunny-1.66.8/LICENSE" in files
     files["web.json"] = (here/"web.json").read_bytes()
 elif target == "x86_64-pc-windows-msvc":
     library = "shinki_emu_yuka_rs.dll"

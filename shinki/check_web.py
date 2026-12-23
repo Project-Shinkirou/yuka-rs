@@ -22,6 +22,10 @@ with TemporaryDirectory() as directory:
         assert all(hashlib.sha256(z.read(f["path"])).hexdigest()==f["sha256"] for f in manifest["files"])
         for name in ["bindings.js","adapter.js","shinki_emu_core.wasm","web.json"]:
             (root/name).write_bytes(z.read(name))
+    subprocess.run(["ffmpeg","-nostdin","-v","error","-f","lavfi","-i","color=c=red:size=128x96:rate=24:duration=1",
+        "-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration=1","-threads","1","-c:v","libx264",
+        "-bf","2","-pix_fmt","yuv420p","-c:a","aac","-ac","2",str(root/"clip.mp4")],check=True)
+    subprocess.run(["ffmpeg","-nostdin","-v","error","-i",str(root/"clip.mp4"),"-an","-c:v","copy",str(root/"silent.mp4")],check=True)
     (root/"test.mjs").write_text("""
 import {instantiate} from './loader.mjs'
 const bytes=async path=>(await fetch(path)).arrayBuffer()
@@ -30,6 +34,44 @@ try {
   wasm:await bytes('shinki_emu_core.wasm'),spec:await (await fetch('web.json')).json()})
  if(typeof loaded.adapter.open!=='function'||typeof loaded.module.openPortableSession!=='function')
    throw Error('Missing worker adapter')
+ // Stop before VM open. Exercise the actual adapter and its per-instance movie service.
+ const m=loaded.module.instance()
+ const files=await Promise.all(['clip.mp4','silent.mp4'].map(async name=>new Uint8Array(await bytes(name))))
+ const paths=['Movies/Clip.MP4','silent.mp4']
+ let reads=0
+ loaded.adapter.open({instance:()=>m,openPortableSession:()=>null},null,{
+    paths,files:files.map(f=>({size:f.length})),yukaFont:new Uint8Array(),saves:new Map(),
+    readAt(id,offset,dst){if(dst.length>65536)throw Error('oversize')
+      reads++;dst.set(files[id].subarray(offset,offset+dst.length));return dst.length}
+ })
+ if(reads || m.FS.readFile('/game/.mp4-paths',{encoding:'utf8'}).split(String.fromCharCode(10)).join('|')!==paths.join('|'))throw Error('MP4 mount')
+ const svc=m.shinkiMovie
+ const heap=new Uint8Array(1<<20),meta=new DataView(heap.buffer,128,32)
+ for (const [i,name] of paths.entries()){
+   const str=new TextEncoder().encode(name)
+   heap.set(str,1)
+   const open=()=>svc.open(heap,1,str.length,1<<20,1<<19,1<<18)
+   let id=open()
+   if(!id)throw Error('open')
+   svc.close(id)
+   if(svc.poll(heap,id,128,256,1<<19)!==5)throw Error('cancel')
+   id=open()
+   let video=0,samples=0,last=-1n
+   for(;;){
+     let result=svc.poll(heap,id,128,256,1<<19)
+     if(result===10){await new Promise(r=>setTimeout(r,1));continue}
+     if(result!==0)throw Error('poll '+result)
+     const kind=meta.getUint32(0,true),pts=meta.getBigUint64(16,true)
+     if(!kind)break
+     if(pts<last)throw Error('PTS')
+     last=pts
+     if(kind===1){video++;if(heap[258]<200||heap[256]>40)throw Error('BGRA')}
+     else samples+=meta.getUint32(4,true)/4
+   }
+   svc.close(id)
+   if(video!==24 || (i?samples!==0:Math.abs(samples-48000)>2048))throw Error('drain '+video+' '+samples)
+   console.log(name,video,samples)
+ }
  postMessage('PASS')
 } catch(e){postMessage(String(e)+' '+e.stack)}
 """)

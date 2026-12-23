@@ -49,5 +49,5 @@ lib=(src/"lib.rs").read_text().replace('mod android;', '').replace('#[cfg(target
 (out/"lib.rs").write_text(lib+'\n#[path="../adapter.rs"] pub mod adapter;\n')
 manifest_path = here/"Cargo.toml"
 sdk=kit.parents[1]/"SDK/shinki-emu-sdk"
-manifest_path.write_text(manifest_path.read_text()+f'shinki-emu-sdk={{path="{sdk.as_posix()}",default-features=false,features=["runtime","video"]}}\n')
+manifest_path.write_text(manifest_path.read_text()+f'shinki-emu-sdk={{path="{sdk.as_posix()}",default-features=false,features=["runtime","video","browser-movie"]}}\n')
 (out/"lib.rs").write_text((out/"lib.rs").read_text()+'#[path="../plugin.rs"] pub mod plugin;\n')
