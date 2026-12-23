@@ -41,14 +41,15 @@ absent, Lovedere common+PROLOGUE_A, normal root), then the desktop demo entry.
 CJK font from host data/yuka.ttf or platform path. Web requires host.yukaFont
 or a user-provided yuka.ttf/ttc and a 48 kHz audio worklet with acknowledgements.
 No font is bundled. Input uses primary displayed-frame clicks, Enter/Space,
-digits 1-9, F5/F9 native slot 1 and pause. No original menu, extras frontend,
-route dispatcher or video playback. Movie completion reports failure upstream.
+digits 1-9, arrows, Escape or secondary click, F5/F9 and pause. F5 writes
+savedata.999. F9 prefers .999 then .099, as in MainActivity. Previously written
+.001 remains available in the manual load menu.
 Audio uses upstream grouped volume/events and Lewton mono/stereo Vorbis,
 nearest-neighbor resampling and CoreKit host PCM progress. No headless session
 or game run. Browser maps numbered archives via host.readAt and flushes
 save/<game-id>/ files, excluding cached audio. Deletion sync remains unverified.
 
-## Verification checkpoint
+## Verification checkpoint at f679e605
 
 Windows x86_64-pc-windows-msvc and wasm32-unknown-emscripten built locally
 with rustc 1.100.1. Emscripten 6.0.6 uses Wasm exceptions. Native DLL query,
@@ -66,3 +67,48 @@ callbacks and adapter exports. The desktop package installer rejects the
 Web target. Node checks path filtering and save writeback independently.
 No game boot, rendering, input, save compatibility or audio timing measured.
 Other native target builds and runtime acceptance remain unverified.
+
+## Frontend and movie coverage
+
+The desktop host's PlayUi and software renderer supply menus, native slot
+selection and hit testing. The generated crate retains the upstream actions,
+substituting the Android native save codec and slot names for desktop JSON.
+The title VM stays paused. Start, load, resume and title transitions share the
+same dispatcher in the native worker and cooperative Web pump.
+
+|Original path|Candidate mapping|Remaining gap|
+|---|---|---|
+|FdOriginalFrontend and MainActivity.drawOriginalDousei|Original YKG title, five hero buttons and three variants each, Runtime::restart_dousei, play_title_audio and play_route_audio|Name changes require WindowService WINDOW_MODAL with MODAL_TEXT_INPUT. Web lacks the modal provider.|
+|LovedereFrontend.drawTitle|Original title sprites and action geometry, VM restart, original global flags|Name dialog, full gallery and original pause/settings skins missing.|
+|DouseiExtrasMenu|Original page, style, thumbnail, music, image and replay calls. Runtime::extras_info and extras_image enforce original progress.|Hover, navigation confirmations and complete replay return flow unverified.|
+|Settings|Runtime::update_settings for text and automatic wait values within profile ranges|Other options remain upstream-only.|
+|Runtime::movie_request|Wait until completion, pass request ID to complete_movie once on EOF, skip or error. Pause suspends pulls. Reuse the same PCM producer for audio and video.|Decoder availability varies by host. No real movie observed.|
+
+CoreKit Source/SDK/shinki-emu-sdk/src/video/mpeg.rs provides synchronous
+MpegProgramStreamDecoder for raw MPEG-1 PS and MP2 on a worker. poll Opened,
+then request_next/poll bounded batches. DecodedMediaPacket carries relative
+microsecond PTS, BGRA8 and stereo i16. PcmQueue mixes 48 kHz audio, then
+HostAudioSink reports played_frames relative to the first accepted batch.
+The CoreKit PCM stream remains active for silent sequences. Skip drops the
+decoder and calls flush. Flush cannot retract already consumed samples.
+
+AndroidMovieHost.localMovie can also use movies/<stem>.mp4 or a sibling MP4.
+Windows delegates these to VideoDecoderWorker::open_preferred_bytes with
+the SDK's private temporary staging, automatic cleanup and platform fallback.
+video/platform.rs requires a PlatformHostClient outside Windows. The v4
+OpenRequest has no such service and the browser bridge cannot spawn that
+decoder thread. A shared cooperative MP4 provider would need a bounded
+readAt source, audio format, PTS-stamped decoded packets, cancellation and
+generation-aware drain. Keep that contract in CoreKit for all producers.
+Web uses only the synchronous PS decoder and its existing worklet feedback.
+No APK manifest, Android MediaPlayer, system browser, external transcoder,
+game-specific replacement movie or private host service is introduced.
+
+## Frontend candidate checks
+
+Windows x64 and Emscripten built with the same kit and toolchains as above.
+The native descriptor, v4 query, v3 rejection and Worker grant checks passed.
+Run cargo test --offline --locked -j2 --lib _contract:: in shinki under the
+workspace lock for the three non-game tests (route hit gaps, quick/manual
+slot isolation and movie path confinement). All three passed. Clippy
+completed with warnings. No game or actual movie was available.

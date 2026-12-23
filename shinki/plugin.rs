@@ -5,6 +5,7 @@
 
 mod audio;
 mod game;
+mod movie;
 mod session;
 
 use game::Game;
@@ -202,7 +203,10 @@ unsafe extern "C" fn open(
             return Err(invalid(abi::INVALID_ARGUMENT));
         }
         let path = Path::new(unsafe { request.game_path.text(PATH_LIMIT) }.map_err(invalid)?);
-        let services = Session::services(request.session_epoch, request.host.cancellation);
+        let mut services = Session::services(request.session_epoch, request.host.cancellation);
+        if request.host.window.request.is_some() && request.host.window.invalidate.is_some() {
+            services.window = Some(request.host.window);
+        }
         session::check_cancelled(&services)?;
         let game = load_game(path)?;
         session::check_cancelled(&services)?;
@@ -265,6 +269,7 @@ unsafe extern "C" fn input(
                 continue;
             }
             let key = match event.kind {
+                abi::INPUT_POINTER_BUTTON if event.button == abi::BUTTON_SECONDARY => "Escape",
                 abi::INPUT_KEY => unsafe { event.physical_key.text(64) }.map_err(invalid)?,
                 abi::INPUT_POINTER_BUTTON
                     if event.button == abi::BUTTON_PRIMARY
@@ -282,6 +287,9 @@ unsafe extern "C" fn input(
             };
             let command = match key {
                 "Enter" | "Space" => Command::Advance,
+                "Escape" => Command::Back,
+                "ArrowUp" | "ArrowLeft" => Command::Move(-1),
+                "ArrowDown" | "ArrowRight" => Command::Move(1),
                 "F5" => Command::Save,
                 "F9" => Command::Load,
                 digit if digit.starts_with("Digit") => match digit[5..].parse::<usize>() {

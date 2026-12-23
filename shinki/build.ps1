@@ -15,6 +15,8 @@ try {
             $env:EM_LLVM_ROOT=(Resolve-Path "$em/../bin").Path
             $env:EM_BINARYEN_ROOT=(Resolve-Path "$em/..").Path
         }
+        $env:EM_CACHE=Join-Path $PSScriptRoot 'target/emcache'
+        $env:EMCC_USE_NINJA='1'
         $env:EMCC_CORES='2'
         $env:BINARYEN_CORES='2'
         $bridge = Join-Path $Kit 'Source/SDK/shinki-emu-browser'
@@ -28,8 +30,6 @@ try {
         }
         cargo rustc --locked --offline -j2 --target $target --lib --crate-type staticlib
         if ($LASTEXITCODE) { throw 'Web compilation failed' }
-        $env:EM_CACHE=Join-Path $PSScriptRoot 'target/emcache'
-        $env:EMCC_USE_NINJA='1'
         em++ -O1 -fwasm-exceptions -sSTACK_SIZE=4194304 -std=c++17 "-I$headers" "$bridge/session.cpp" "$dest/libshinki_emu_yuka_rs.a" --no-entry -sMODULARIZE -sEXPORT_NAME=createCore -sENVIRONMENT=worker -sALLOW_MEMORY_GROWTH -sFORCE_FILESYSTEM '-sEXPORTED_FUNCTIONS=_malloc,_free,_shinki_emu_query' '-sEXPORTED_RUNTIME_METHODS=UTF8ToString,HEAPU8,FS' -o "$dest/core.js"
         if ($LASTEXITCODE) { throw 'Web link failed' }
         Get-Content "$dest/core.js","$bridge/bindings.js","$bridge/portable.js" | Set-Content "$dest/module.mjs" -Encoding utf8NoBOM

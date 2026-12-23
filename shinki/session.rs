@@ -22,6 +22,8 @@ const QUEUE_CAPACITY: usize = 32;
 
 pub(super) enum Command {
     Advance,
+    Back,
+    Move(i32),
     Click(f32, f32, abi::FrameIdentity),
     Choose(usize),
     Save,
@@ -247,8 +249,7 @@ struct Driver {
 }
 impl Driver {
     fn new(game: Game, sink: Arc<HostAudioSink>) -> crate::Result<Self> {
-        let mut player = game.start()?;
-        player.runtime.restart()?;
+        let player = game.start()?;
         Ok(Self {
             player,
             mixer: Mixer::new(sink),
@@ -270,24 +271,83 @@ impl Driver {
             paused,
             dirty,
         } = self;
-        if *dirty {
+        player.menu.name_input = shared.services.window.is_some();
+        mixer.pump(player)?;
+        if mixer.resumed {
+            *dirty = true;
+            mixer.resumed = false;
+        }
+        if mixer.frame.is_some() || (*dirty && player.runtime.movie_request().is_none()) {
             *generation = generation.checked_add(1).expect("yuka generation overflow");
             let next = Published {
                 generation: *generation,
                 timestamp_ns: now,
-                pixels: Arc::new(
+                pixels: Arc::new(if let Some(pixels) = mixer.frame.take() {
+                    pixels
+                } else {
                     player
-                        .frame()
+                        .frame()?
                         .iter()
                         .flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255])
-                        .collect(),
-                ),
+                        .collect()
+                }),
             };
             *shared.published.lock().unwrap() = Some(next);
             *dirty = false;
         }
-        mixer.pump(player)?;
         match command {
+            Ok(Command::Advance | Command::Back | Command::Click(..))
+                if !*paused && player.runtime.movie_request().is_some() =>
+            {
+                mixer.skip(player)?;
+                *dirty = true;
+            }
+            Ok(Command::Choose(_) | Command::Save | Command::Load)
+                if player.runtime.movie_request().is_some() => {}
+            Ok(Command::Back) if !*paused => {
+                player.menu.back(&mut player.runtime)?;
+                *dirty = true;
+            }
+            Ok(action)
+                if !*paused
+                    && !player.menu.playing()
+                    && !matches!(action, Command::SetPaused(_)) =>
+            {
+                let (point, index, delta) = match action {
+                    Command::Click(x, y, id)
+                        if id.session_epoch == shared.services.session
+                            && id.output_epoch == OUTPUT_EPOCH
+                            && id.generation == *generation =>
+                    {
+                        (Some((x, y)), None, 0)
+                    }
+                    Command::Choose(i) => (None, Some(i), 0),
+                    Command::Advance => (None, None, 0),
+                    Command::Move(n) => (None, None, n),
+                    _ => return Ok(true),
+                };
+                if player.menu.name_hit(point) {
+                    let mut name = player.runtime.player_name();
+                    if let Some(family) = prompt_name(&shared.services, "姓", &name.family)
+                        && let Some(given) = prompt_name(&shared.services, "名", &name.given)
+                    {
+                        name.family = family;
+                        name.given = given;
+                        if player.runtime.set_player_name(name).is_ok() {
+                            player.runtime.flush_native_globals()?;
+                        }
+                    }
+                    *dirty = true;
+                    return Ok(true);
+                }
+                if player
+                    .menu
+                    .activate(&mut player.runtime, &player.saves, point, index, delta)?
+                {
+                    return Ok(false);
+                }
+                *dirty = true;
+            }
             Ok(Command::Click(x, y, id))
                 if !*paused
                     && id.session_epoch == shared.services.session
@@ -311,14 +371,16 @@ impl Driver {
                 player.runtime.choose(i)?;
                 *dirty = true;
             }
-            Ok(Command::Save) if !*paused && player.runtime.can_save() => player.save(1)?,
-            Ok(Command::Load) if !*paused && player.has_save(1) => {
-                player.load(1)?;
+            Ok(Command::Save) if !*paused && player.runtime.can_save() => player.save(999)?,
+            Ok(Command::Load)
+                if !*paused && crate::desktop::quick_name(&player.saves).is_some() =>
+            {
+                player.load(if player.has_save(999) { 999 } else { 99 })?;
                 *dirty = true;
             }
             Ok(Command::SetPaused(value)) => {
                 *paused = value;
-                player.runtime.set_paused(value);
+                player.menu.pause_host(&mut player.runtime, value);
                 shared.state.store(
                     if *paused {
                         abi::SESSION_PAUSED
@@ -332,15 +394,10 @@ impl Driver {
             Err(RecvTimeoutError::Disconnected) => return Ok(false),
         }
         if !*paused {
-            if let Some(id) = player.runtime.movie_request().map(|m| m.id) {
-                player
-                    .runtime
-                    .complete_movie(id, Some("movie host unavailable"))?;
-                *dirty = true;
-            }
             *dirty |= player.runtime.tick()?;
-            if player.runtime.scene.finished {
-                return Ok(false);
+            if player.menu.playing() && player.runtime.scene.finished {
+                player.menu.title(&mut player.runtime)?;
+                *dirty = true;
             }
         }
 
@@ -400,4 +457,59 @@ fn cancelled() -> Failure {
 
 fn worker_failure() -> Failure {
     Failure::new(abi::PANICKED, "YUKA_WORKER", "Yuka worker failed")
+}
+
+fn prompt_name(services: &ServiceContext, label: &str, initial: &str) -> Option<String> {
+    static REQUEST: AtomicU64 = AtomicU64::new(1);
+    let service = services.window?;
+    let request = service.request?;
+    if services.is_cancelled() {
+        return None;
+    }
+    let buttons = [
+        abi::WindowButton {
+            id: 1,
+            reserved: 0,
+            label: abi::Bytes::new("确定".as_bytes()),
+        },
+        abi::WindowButton {
+            id: 2,
+            reserved: 0,
+            label: abi::Bytes::new("取消".as_bytes()),
+        },
+    ];
+    // Only zero-valued scalar fields, null pointers and empty byte spans are omitted.
+    let args = abi::WindowRequest {
+        session_epoch: services.session,
+        context_epoch: services.epoch.load(Ordering::Acquire),
+        request_id: REQUEST.fetch_add(1, Ordering::Relaxed),
+        kind: abi::WINDOW_MODAL,
+        flags: abi::MODAL_TEXT_INPUT,
+        text: abi::Bytes::new(label.as_bytes()),
+        caption: abi::Bytes::new("姓名".as_bytes()),
+        initial_text: abi::Bytes::new(initial.as_bytes()),
+        buttons: buttons.as_ptr(),
+        button_count: buttons.len(),
+        ..unsafe { std::mem::zeroed() }
+    };
+    let mut storage = vec![0; abi::MAX_MODAL_TEXT];
+    let mut output = abi::WindowResult {
+        input: abi::TextBuffer {
+            data: storage.as_mut_ptr(),
+            capacity: storage.len(),
+            len: 0,
+        },
+        ..unsafe { std::mem::zeroed() }
+    };
+    let mut error = abi::Error::default();
+    // Host owns the service until close joins our worker. All spans outlive this synchronous call.
+    if unsafe { request(service.context, &args, &mut output, &mut error) } != abi::OK
+        || output.valid_fields & abi::WINDOW_RESULT_MODAL == 0
+        || output.selected_button != 1
+    {
+        return None;
+    }
+    std::str::from_utf8(storage.get(..output.input.len)?)
+        .ok()
+        .map(str::to_owned)
 }

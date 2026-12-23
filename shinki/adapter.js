@@ -7,10 +7,17 @@ export function open(module, query, host) {
   fs.mkdir("/game")
   fs.mkdir("/user")
   for (const [id, path] of host.paths.entries()) {
-    if (!/^(data[0-9]+\.ykc|dat[0-9]+\.dat)$/i.test(path)) continue
+    const archive = /^(data[0-9]+\.ykc|dat[0-9]+\.dat)$/i.test(path)
+    const movie = /\.(mpg|mpeg)$/i.test(path) && !/[\\:\0]/.test(path) &&
+      path.split('/').every(s=>s && s!=='.' && s!=='..')
+    if (!archive && !movie) continue
     const size = host.files[id].size
     if (!Number.isSafeInteger(size) || size < 24) throw Error("Invalid archive size")
-    const node = fs.createDataFile("/game", path, new Uint8Array(), true, false)
+    const parts = path.split('/')
+    const file = parts.pop()
+    const parent = parts.length ? '/game/'+parts.join('/') : '/game'
+    if (parts.length) fs.mkdirTree(parent)
+    const node = fs.createDataFile(parent, file, new Uint8Array(), true, false)
     node.usedBytes = size
     node.stream_ops = {...node.stream_ops, read(stream, buffer, offset, length, position) {
       const n = Math.min(length, Math.max(0, size - position))

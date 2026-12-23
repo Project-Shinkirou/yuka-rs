@@ -16,6 +16,8 @@ version="0.1.0"
 edition="2024"
 license="GPL-3.0-only"
 publish=false
+[dev-dependencies]
+lzma-rust2={{version="=0.25.0",default-features=false,features=["std","xz","optimization","encoder"]}}
 [lib]
 path="generated/lib.rs"
 crate-type=["rlib","cdylib"]
@@ -31,14 +33,21 @@ for file in [src/"runtime.rs", *(src/"runtime").glob("*.rs")]:
     dst.parent.mkdir(exist_ok=True)
     dst.write_text(file.read_text().replace('target_os = "android"', 'all()'))
 desktop=(src/"desktop.rs").read_text()
-desktop=desktop[:desktop.index('#[cfg(not(target_os = "android"))]\nstruct PlayUi')] + desktop[desktop.index('fn menu_top('):desktop.index('#[cfg(not(target_os = "android"))]\nfn latest_save')]
-desktop='\n'.join(line for line in desktop.splitlines() if not line.startswith(('use minifb', '#[cfg(not(target_os = "android"))]', 'use std::time::')))
-original=(src/"desktop.rs").read_text()
-hit=original[original.index('fn menu_hit('):original.index('fn framebuffer_position(')].split('#[cfg')[0]
-(out/"desktop.rs").write_text(desktop+'\npub(crate) '+hit)
+desktop=desktop[:desktop.index('fn framebuffer_position(')].rsplit('#[cfg',1)[0]
+desktop='\n'.join(line for line in desktop.splitlines() if not line.startswith(('use minifb', 'use std::time::', '#[cfg(not(target_os = "android"))]')))
+# Keep PlayUi's actions and hit testing but use the same native slot codec as the Android host.
+desktop=desktop.replace('use crate::Result;', 'use crate::Result;\nuse std::time::Instant;')
+desktop=(desktop.replace('fn menu_hit(', 'pub(crate) fn menu_hit(')
+    .replace('runtime.save(&','runtime.save_native(&').replace('runtime.load(&','runtime.load_native(&')
+    .replace('let quick = directory.join("quick.json").is_file();','let quick = quick_name(directory).is_some();')
+    .replace('MenuAction::AutoLoad => "auto.json".into(),','MenuAction::AutoLoad => "auto.json".into(), MenuAction::QuickLoad => quick_name(directory).ok_or("missing quick save")?.into(),')
+    .replace('quick.json','savedata.999').replace('auto.json','savedata.000')
+    .replace('slot{slot}.json','savedata.{slot:03}')
+    .replace('slot1.json','savedata.001').replace('slot2.json','savedata.002').replace('slot3.json','savedata.003'))
+(out/"desktop.rs").write_text(desktop+'\ninclude!("../frontend.rs");\n')
 lib=(src/"lib.rs").read_text().replace('mod android;', '').replace('#[cfg(target_os = "android")]','').replace('#[cfg(any(target_os = "android", test))]','').replace('#[cfg(not(target_os = "android"))]\npub mod sound;', '')
 (out/"lib.rs").write_text(lib+'\n#[path="../adapter.rs"] pub mod adapter;\n')
 manifest_path = here/"Cargo.toml"
 sdk=kit.parents[1]/"SDK/shinki-emu-sdk"
-manifest_path.write_text(manifest_path.read_text()+f'shinki-emu-sdk={{path="{sdk.as_posix()}",default-features=false,features=["runtime"]}}\n')
+manifest_path.write_text(manifest_path.read_text()+f'shinki-emu-sdk={{path="{sdk.as_posix()}",default-features=false,features=["runtime","video"]}}\n')
 (out/"lib.rs").write_text((out/"lib.rs").read_text()+'#[path="../plugin.rs"] pub mod plugin;\n')

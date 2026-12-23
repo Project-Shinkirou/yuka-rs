@@ -62,6 +62,9 @@ impl Channel {
     }
 }
 pub(super) struct Mixer {
+    movie: Option<super::movie::Movie>,
+    pub frame: Option<Vec<u8>>,
+    pub resumed: bool,
     sink: Arc<HostAudioSink>,
     channels: BTreeMap<i32, Channel>,
     paused: bool,
@@ -72,13 +75,37 @@ impl Mixer {
     pub fn new(sink: Arc<HostAudioSink>) -> Self {
         Self {
             sink,
+            movie: None,
+            frame: None,
+            resumed: false,
             channels: BTreeMap::new(),
             paused: false,
             last: Instant::now(),
             pending: Vec::new(),
         }
     }
+    pub fn skip(&mut self, player: &mut Player) -> Result<()> {
+        if let Some(request) = player.runtime.movie_request() {
+            let id = request.id;
+            self.movie = None;
+            self.frame = None;
+            self.sink.flush()?;
+            player.runtime.complete_movie(id, None)?;
+        }
+        Ok(())
+    }
     pub fn pump(&mut self, player: &mut Player) -> Result<()> {
+        // A new upstream Runtime owns a fresh Sound table. Discard old generations
+        // before processing its initial events, even when the previous menu was paused.
+        if std::mem::take(&mut player.menu.replaced) {
+            self.sink.flush()?;
+            self.channels.clear();
+            self.pending.clear();
+            self.movie = None;
+            self.frame = None;
+            self.paused = false;
+            self.last = Instant::now();
+        }
         for e in player.audio() {
             match e.op {
                 "load" => {
@@ -134,6 +161,34 @@ impl Mixer {
             return Ok(());
         }
         let mut pcm = vec![0.0; frames * 2];
+        self.resumed = false;
+        if let Some(request) = player.runtime.movie_request() {
+            let id = request.id;
+            let progress = self.sink.progress()?;
+            let result = (|| -> Result<bool> {
+                if self.movie.as_ref().is_none_or(|m| m.id != id) {
+                    self.movie = Some(super::movie::Movie::open(
+                        &player.root,
+                        request,
+                        progress.accepted_frames,
+                    )?);
+                }
+                self.movie.as_mut().unwrap().step(
+                    progress.played_frames,
+                    progress.accepted_frames,
+                    &mut pcm,
+                    &mut self.frame,
+                )
+            })();
+            if !matches!(result, Ok(false)) {
+                self.movie = None;
+                let reason = result.err().map(|err| err.to_string());
+                player.runtime.complete_movie(id, reason.as_deref())?;
+                self.resumed = true;
+            }
+        } else {
+            self.movie = None;
+        }
         let mut finished = vec![];
         for (&slot, ch) in &mut self.channels {
             if ch.mix(&mut pcm)? {
