@@ -52,6 +52,11 @@ elif target == "x86_64-pc-windows-msvc":
     library = "shinki_emu_yuka_rs.dll"
     files[library] = (build/"debug"/library).read_bytes()
     assert files[library][:2] == b"MZ"
+elif target in ("x86_64-unknown-linux-gnu","aarch64-linux-android"):
+    library="libshinki_emu_yuka_rs.so"
+    files[library]=(build/target/"debug"/library).read_bytes()
+    assert files[library][:6]==b"\x7fELF\x02\x01"
+    assert int.from_bytes(files[library][18:20],"little")== (183 if target=="aarch64-linux-android" else 62)
 else:
     raise ValueError("Unverified target")
 commit = subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"]).strip()

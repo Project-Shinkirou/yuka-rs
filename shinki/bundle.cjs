@@ -17,5 +17,5 @@ fs.mkdirSync(dest,{recursive:true})
 for (const item of ["src","LICENSE","package.json"])
   fs.cpSync(path.join(src,item),path.join(dest,item),{recursive:true})
 build.buildSync({entryPoints:[path.join(__dirname,"adapter.js")],format:"esm",platform:"browser",
-  bundle:true,nodePaths:[modules],alias:{"corekit-movie":path.join(kit,"Source/SDK/shinki-emu-browser/movie.js")},
+  bundle:true,nodePaths:[modules],alias:{"corekit-resampler":path.join(src,"dist/modules/src/resample.js"),"corekit-movie":path.join(kit,"Source/SDK/shinki-emu-browser/movie.js")},
   outfile:path.join(__dirname,"target","adapter.mjs")})

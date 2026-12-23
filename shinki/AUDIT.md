@@ -1,5 +1,5 @@
 # Yuka port audit
-Upstream https://github.com/kesmeey/YUka-Rs 276b1b2bb5622379e2e64c96615d12d0dd063471 (0.3.1 GPL-3.0-only). Preserve LICENSE, THIRD_PARTY_NOTICES.md and corresponding source. Development candidate. CoreKit 15f329c33caa331a643a5fb3f138f2b5833faded v4 layout 2. Plugin yuka-rs / yuka-system.
+Upstream https://github.com/kesmeey/YUka-Rs 276b1b2bb5622379e2e64c96615d12d0dd063471 (0.3.1 GPL-3.0-only). Preserve LICENSE, THIRD_PARTY_NOTICES.md and corresponding source. Development candidate. CoreKit b521f323d8ae3d6fedbe38d842fab1955886271f v4 layout 2. Plugin yuka-rs / yuka-system.
 No numbered DAT, YKC or YKS samples found in the local library. No original, standalone or packaged gameplay comparison possible. No measured game branch totals.
 
 |Path|Upstream baseline|Host gap|
@@ -66,7 +66,7 @@ real Wasm through the unmodified Manager worker loader and checked the layout,
 callbacks and adapter exports. The desktop package installer rejects the
 Web target. Node checks path filtering and save writeback independently.
 No game boot, rendering, input, save compatibility or audio timing measured.
-Other native target builds and runtime acceptance remain unverified.
+At that checkpoint other native targets were unverified.
 
 ## Frontend and movie coverage
 
@@ -79,9 +79,9 @@ same dispatcher in the native worker and cooperative Web pump.
 |Original path|Candidate mapping|Remaining gap|
 |---|---|---|
 |FdOriginalFrontend and MainActivity.drawOriginalDousei|Original YKG title, five hero buttons and three variants each, Runtime::restart_dousei, play_title_audio and play_route_audio|Name changes require WindowService WINDOW_MODAL with MODAL_TEXT_INPUT. Web lacks the modal provider.|
-|LovedereFrontend.drawTitle|Original title sprites and action geometry, VM restart, original global flags|Native WindowService prompts before New Game. Five-page CG and replay catalogue, music, hair and costume controls follow LovedereExtrasMenu. LovedereSettingsMenu flag groups and detents use desktop menu rendering. Web lacks the name prompt. Original settings skins, hover and fullscreen controls remain host gaps.|
+|LovedereFrontend.drawTitle|Original title sprites and action geometry, VM restart, original global flags|Native WindowService prompts before New Game. Five-page CG and replay catalogue, music, hair and costume controls follow LovedereExtrasMenu. LovedereSettingsMenu flag groups and detents use desktop menu rendering. Web lacks the name prompt. Manager player.js confirmPrompt supports button answers and mappedKey forwards virtual keys. Neither returns committed IME text. A shared text modal provider is required for parity with WINDOW_MODAL / MODAL_TEXT_INPUT. Original settings skins, hover and fullscreen controls remain host gaps.|
 |DouseiExtrasMenu|Original page, style, thumbnail, music, image and replay calls. Runtime::extras_info and extras_image enforce original progress.|Hover, navigation confirmations and complete replay return flow unverified.|
-|Settings|Runtime::update_settings for text and automatic wait values within profile ranges|Other options remain upstream-only.|
+|Settings|Runtime::update_settings for text and automatic wait values within profile ranges|LoveDere also exposes voice groups and radio flags. Host fullscreen stays outside the VM.|
 |Runtime::movie_request|Wait until completion, pass request ID to complete_movie once on EOF, skip or error. Pause suspends pulls. Reuse the same PCM producer for audio and video.|Decoder availability varies by host. No real movie observed.|
 
 CoreKit Source/SDK/shinki-emu-sdk/src/video/mpeg.rs provides synchronous
@@ -102,8 +102,9 @@ installMovie, indexes only granted MP4 names and feeds BrowserMovieDecoder
 via synchronous readAt. Pull up to four packets per tick, yield on pending,
 use PCM generation 1 and drop on cancellation. Fall back to the original
 MPEG PS before the first MP4 packet on unsupported open. No mid-stream
-restart, seeking, archive MP4 access or sample-rate conversion. Only
-48 kHz mono/stereo audio is accepted and output is stereo. Video-only
+restart, seeking or archive MP4 access. AudioResampler from the pinned
+Mediabunny distribution converts 32 and 44.1 kHz input. The SDK accepts
+mono/stereo at those rates and at 48 kHz. Output is 48 kHz stereo. Video-only
 sources still use the existing PCM clock.
 
 Use a clean checkout of the pinned kit. Set COREKIT_MOVIE_TOOLS to the
@@ -113,8 +114,13 @@ npm install --ignore-scripts --no-audit --no-fund --save-exact mediabunny@1.66.8
 The ZIP includes Mediabunny MPL-2.0 license, package metadata and source.
 check_web.py requires ffmpeg and Chrome. It opens the packaged adapter
 up to the session boundary, then exercises its JS service with generated
-one-second H.264 B-frame MP4 clips with AAC and without audio. It checks
-cancellation, BGRA, PTS and drain in memory without opening a device.
+one-second H.264 B-frame MP4 clips with 48 kHz stereo, 32/44.1 kHz mono AAC
+and no audio. It uses SharedArrayBuffer views under COOP/COEP and checks
+cancellation during open and after pre-roll, BGRA, monotone PTS, PCM packet
+positions within two output frames, nonzero PCM and equal mono channels.
+The clocked null sink schedules delivery and drain by performance.now()
+without opening a device.
+AAC padding is included in counts. This does not measure device latency.
 It does not run the Rust movie loop or verify audiovisual sync in a game.
 No APK manifest, Android MediaPlayer, system browser, external transcoder,
 game-specific replacement movie or private host service is introduced.
@@ -127,3 +133,25 @@ Run cargo test --offline --locked -j2 --lib _contract:: in shinki under the
 workspace lock for the three non-game tests (route hit gaps, quick/manual
 slot isolation and movie path confinement). All three passed. Clippy
 completed with warnings. No game or actual movie was available.
+
+## Additional native candidates
+
+For Android arm64 use cargo-ndk with ANDROID_NDK_HOME set, plus
+-AndroidArm64 on build.ps1. Tested with NDK 30.0.16248370, platform 26.
+The Manager minimum API remains 28. This raw-data ABI plugin excludes
+the upstream Android installer JNI module. The ELF exports shinki_emu_query,
+requires only libc, libdl and libm and uses 16 KiB LOAD alignment. No
+Android device installation or runtime test.
+
+For Linux x86_64 use -LinuxDistro Arch with a Rust-enabled WSL distribution
+and its offline Cargo cache. To use a separate cache, pass the Linux path
+as YUKA_LINUX_CARGO_HOME via WSLENV. linux.py builds from copied sources
+in a temporary directory and queries the ABI before staging the ELF.
+The package.py targets are aarch64-linux-android and x86_64-unknown-linux-gnu.
+The Windows Manager intake check only covers the Windows package.
+No mobile or Linux platform MP4 decoder is wired in this candidate.
+
+The Arch x86_64 build passed dlopen, query v4 layout 2, rejection of v3
+and descriptor checks. Its highest imported glibc symbol version is
+GLIBC_2.35. Dynamic inputs are libgcc_s.so.1, libm.so.6, libc.so.6 and
+ld-linux-x86-64.so.2. Older distributions have not been validated.

@@ -7,7 +7,7 @@ root = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(Path(sys.argv[1]).resolve()/"tools/core-ci"))
 from core_runtime import validate_runtime
 
-target="x86_64-pc-windows-msvc"
+target=sys.argv[3] if len(sys.argv)>3 else "x86_64-pc-windows-msvc"
 runtime=json.loads((root/".shinki/runtime.json").read_text())
 validate_runtime(dict(runtime,target=target),target,{target})
 print("runtime v2 ok")

@@ -26,6 +26,9 @@ with TemporaryDirectory() as directory:
         "-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration=1","-threads","1","-c:v","libx264",
         "-bf","2","-pix_fmt","yuv420p","-c:a","aac","-ac","2",str(root/"clip.mp4")],check=True)
     subprocess.run(["ffmpeg","-nostdin","-v","error","-i",str(root/"clip.mp4"),"-an","-c:v","copy",str(root/"silent.mp4")],check=True)
+    for rate in [44100,32000]:
+        subprocess.run(["ffmpeg","-nostdin","-v","error","-i",str(root/"clip.mp4"),"-c:v","copy",
+            "-ar",str(rate),"-ac","1","-c:a","aac",str(root/f"{rate}.mp4")],check=True)
     (root/"test.mjs").write_text("""
 import {instantiate} from './loader.mjs'
 const bytes=async path=>(await fetch(path)).arrayBuffer()
@@ -36,8 +39,8 @@ try {
    throw Error('Missing worker adapter')
  // Stop before VM open. Exercise the actual adapter and its per-instance movie service.
  const m=loaded.module.instance()
- const files=await Promise.all(['clip.mp4','silent.mp4'].map(async name=>new Uint8Array(await bytes(name))))
- const paths=['Movies/Clip.MP4','silent.mp4']
+ const files=await Promise.all(['clip.mp4','silent.mp4','44100.mp4','32000.mp4'].map(async name=>new Uint8Array(await bytes(name))))
+ const paths=['Movies/Clip.MP4','silent.mp4','44100.mp4','32000.mp4']
  let reads=0
  loaded.adapter.open({instance:()=>m,openPortableSession:()=>null},null,{
     paths,files:files.map(f=>({size:f.length})),yukaFont:new Uint8Array(),saves:new Map(),
@@ -46,7 +49,7 @@ try {
  })
  if(reads || m.FS.readFile('/game/.mp4-paths',{encoding:'utf8'}).split(String.fromCharCode(10)).join('|')!==paths.join('|'))throw Error('MP4 mount')
  const svc=m.shinkiMovie
- const heap=new Uint8Array(1<<20),meta=new DataView(heap.buffer,128,32)
+ const heap=new Uint8Array(new WebAssembly.Memory({initial:16,maximum:16,shared:true}).buffer),meta=new DataView(heap.buffer,128,32)
  for (const [i,name] of paths.entries()){
    const str=new TextEncoder().encode(name)
    heap.set(str,1)
@@ -56,7 +59,20 @@ try {
    svc.close(id)
    if(svc.poll(heap,id,128,256,1<<19)!==5)throw Error('cancel')
    id=open()
-   let video=0,samples=0,last=-1n
+   // Cancel after the first decoded packet, then reopen on the same heap.
+   let rc
+   while((rc=svc.poll(heap,id,128,256,1<<19))===10)await new Promise(r=>setTimeout(r,1))
+   if(rc || !meta.getUint32(0,true))throw Error('empty pre-roll')
+   svc.close(id)
+   if(svc.poll(heap,id,128,256,1<<19)!==5)throw Error('late packet')
+   id=open()
+   // Clocked null sink. Drop samples only after their presentation time.
+   let video=0,samples=0,last=-1n,start,end=0,peak=0
+   const waitFor=async us=>{
+     start??=performance.now()
+     const due=start+us/1000
+     while(performance.now()<due)await new Promise(r=>setTimeout(r,Math.max(1,due-performance.now())))
+   }
    for(;;){
      let result=svc.poll(heap,id,128,256,1<<19)
      if(result===10){await new Promise(r=>setTimeout(r,1));continue}
@@ -65,22 +81,38 @@ try {
      if(!kind)break
      if(pts<last)throw Error('PTS')
      last=pts
+     await waitFor(Number(pts))
+     end=Math.max(end,Number(pts+meta.getBigUint64(24,true)))
      if(kind===1){video++;if(heap[258]<200||heap[256]>40)throw Error('BGRA')}
-     else samples+=meta.getUint32(4,true)/4
+     else {
+       const n=meta.getUint32(4,true)/4
+       if(Math.abs(Number(pts)*0.048-samples)>2)throw Error('PCM clock '+pts+' '+samples)
+       const pcm=new Int16Array(heap.buffer,256,n*2)
+       if(i>=2)for(let j=0;j<n;j++)if(pcm[2*j]!==pcm[2*j+1])throw Error('Mono expansion')
+       for(const value of pcm)peak=Math.max(peak,Math.abs(value))
+       samples+=n
+     }
    }
    svc.close(id)
-   if(video!==24 || (i?samples!==0:Math.abs(samples-48000)>2048))throw Error('drain '+video+' '+samples)
-   console.log(name,video,samples)
+   await waitFor(end)
+   if((i!==1 && !peak) || end<995000 || end>1050000)throw Error('clock or empty signal '+end)
+   if(video!==24 || (i===1?samples!==0:Math.abs(samples-48000)>2048))throw Error('drain '+video+' '+samples)
+   console.log(name,video,samples,end,Math.round(performance.now()-start))
  }
  postMessage('PASS')
 } catch(e){postMessage(String(e)+' '+e.stack)}
 """)
     SimpleHTTPRequestHandler.extensions_map.update({".mjs":"text/javascript",".js":"text/javascript",".wasm":"application/wasm"})
-    server=ThreadingHTTPServer(("127.0.0.1",0),partial(SimpleHTTPRequestHandler,directory=directory))
+    class SharedHandler(SimpleHTTPRequestHandler):
+        def end_headers(self):
+            self.send_header("Cross-Origin-Opener-Policy","same-origin")
+            self.send_header("Cross-Origin-Embedder-Policy","require-corp")
+            super().end_headers()
+    server=ThreadingHTTPServer(("127.0.0.1",0),partial(SharedHandler,directory=directory))
     Thread(target=server.serve_forever,daemon=True).start()
     try:
         with sync_playwright() as pw:
-            browser=pw.chromium.launch(channel="chrome",headless=True)
+            browser=pw.chromium.launch(channel="chrome",headless=True,args=["--mute-audio"])
             page=browser.new_page()
             page.on("console",lambda m:print(m.text[:320]))
             page.goto(f"http://127.0.0.1:{server.server_port}/")

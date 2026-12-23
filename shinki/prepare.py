@@ -28,6 +28,11 @@ shinki-emu-abi={{path="{kit.as_posix()}"}}
 ''')
 for name in ["archive","apk_blocks","graphics","native_save","resources","script","vm","sound_android","display_text","android_bundle"]:
     shutil.copyfile(src/f"{name}.rs", out/f"{name}.rs")
+# Shinki hosts raw archives directly. Exclude only the upstream APK installer JNI entry points.
+bundle=out/"android_bundle.rs"
+guard='#[cfg(target_os = "android")]\nmod jni_api'
+assert bundle.read_text().count(guard)==1
+bundle.write_text(bundle.read_text().replace(guard,'#[cfg(any())]\nmod jni_api'))
 for file in [src/"runtime.rs", *(src/"runtime").glob("*.rs")]:
     dst = out/file.relative_to(src)
     dst.parent.mkdir(exist_ok=True)
