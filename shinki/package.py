@@ -10,7 +10,8 @@ import zipfile
 root = Path(__file__).resolve().parents[1]
 here = root/"shinki"
 target = sys.argv[1]
-web = target == "wasm32-unknown-emscripten"
+if target != "wasm32-unknown-emscripten":
+    raise SystemExit("Native packages must use CoreKit core-ci.yml")
 runtime = json.loads((root/".shinki/runtime.json").read_text())
 runtime["target"] = target
 plugin = runtime["implementations"][0]["plugin_id"]
@@ -36,29 +37,17 @@ for crate in sorted(metadata["packages"],key=lambda p:(p["name"],p["version"])):
         files["licenses/"+key+"/"+item.name]=data
 files["licenses/dependencies.txt"]=("\n".join(licenses)+"\n").encode()
 build = here/"target"
-if web:
-    directory = build/target/"debug"
-    library = "shinki_emu_core.wasm"
-    files[library] = (directory/"core.wasm").read_bytes()
-    assert files[library].startswith(b"\x00asm\x01\0\0\0")
-    files["bindings.js"] = (directory/"module.mjs").read_bytes()
-    files["adapter.js"] = (build/"adapter.mjs").read_bytes()
-    for path in (build/"mediabunny").rglob("*"):
-        if path.is_file():
-            files["licenses/mediabunny-1.66.8/"+path.relative_to(build/"mediabunny").as_posix()]=path.read_bytes()
-    assert "licenses/mediabunny-1.66.8/LICENSE" in files
-    files["web.json"] = (here/"web.json").read_bytes()
-elif target == "x86_64-pc-windows-msvc":
-    library = "shinki_emu_yuka_rs.dll"
-    files[library] = (build/"debug"/library).read_bytes()
-    assert files[library][:2] == b"MZ"
-elif target in ("x86_64-unknown-linux-gnu","aarch64-linux-android"):
-    library="libshinki_emu_yuka_rs.so"
-    files[library]=(build/target/"debug"/library).read_bytes()
-    assert files[library][:6]==b"\x7fELF\x02\x01"
-    assert int.from_bytes(files[library][18:20],"little")== (183 if target=="aarch64-linux-android" else 62)
-else:
-    raise ValueError("Unverified target")
+directory = build/target/"debug"
+library = "shinki_emu_core.wasm"
+files[library] = (directory/"core.wasm").read_bytes()
+assert files[library].startswith(b"\x00asm\x01\0\0\0")
+files["bindings.js"] = (directory/"module.mjs").read_bytes()
+files["adapter.js"] = (build/"adapter.mjs").read_bytes()
+for path in (build/"mediabunny").rglob("*"):
+    if path.is_file():
+        files["licenses/mediabunny-1.66.8/"+path.relative_to(build/"mediabunny").as_posix()]=path.read_bytes()
+assert "licenses/mediabunny-1.66.8/LICENSE" in files
+files["web.json"] = (here/"web.json").read_bytes()
 commit = subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"]).strip()
 assert re.fullmatch(rb"[0-9a-f]{40}",commit)
 files["source-commit.txt"] = commit
@@ -69,7 +58,7 @@ files["core.json"] = (json.dumps(manifest,indent=2)+"\n").encode()
 archive = build/f"{plugin}-{target}.zip"
 with zipfile.ZipFile(archive,"w") as z:
     for name,data in sorted(files.items()):
-        z.writestr(zipfile.ZipInfo(name),data,compress_type=zipfile.ZIP_STORED if web else zipfile.ZIP_DEFLATED)
+        z.writestr(zipfile.ZipInfo(name),data,compress_type=zipfile.ZIP_STORED)
 with zipfile.ZipFile(archive) as z:
     assert sorted(z.namelist()) == sorted(files)
     for entry in manifest["files"]:

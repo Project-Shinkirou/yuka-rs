@@ -1,0 +1,38 @@
+name: Check Yuka RS native adapter
+
+on:
+  pull_request:
+    branches: [shinki]
+    paths-ignore: ['docs/**', '**/*.md']
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Select a single native target
+        type: choice
+        required: true
+        default: x86_64-pc-windows-msvc
+        options:
+          - x86_64-pc-windows-msvc
+          - x86_64-unknown-linux-gnu
+          - aarch64-linux-android
+
+permissions:
+  contents: read
+
+concurrency:
+  group: yuka-core-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  candidate:
+    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-ci.yml@75a344142dff795d7978b09b820eb8bed7922f78
+    with:
+      corekit-rev: 75a344142dff795d7978b09b820eb8bed7922f78
+      candidate-only: true
+      platform-setup: true
+      submodules: 'true'
+      runner: ${{ (!inputs.target || inputs.target == 'x86_64-pc-windows-msvc') && 'windows-2022' || 'ubuntu-24.04' }}
+      target: ${{ inputs.target || 'x86_64-pc-windows-msvc' }}
+      mode: standalone
+      plugin-id: yuka-rs
+      producer: shinki-emu-yuka-rs

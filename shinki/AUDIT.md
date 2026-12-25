@@ -12,16 +12,31 @@ No numbered DAT, YKC or YKS samples found in the local library. No original, sta
 |sound_android.rs and runtime/movie.rs|command generation and completion|PCM, movie playback|
 |desktop.rs and android.rs|platform input and menus|unified input and worker|
 
+## Native CI
+
+The 0.1.0 release used the original adapter commit 37b5408e59b3716995643a517486c5b9ad631385.
+Its tag, existing archives and upstream attribution remain unchanged. There is no
+reviewed fork release sequence for a new publication.
+
+The read-only CoreKit workflow checks Windows x64 on pull requests.
+The Linux x64 and Android arm64 builds are individually selectable on manual runs.
+Use `git submodule update --init .shinki/sdk` to obtain the exact runtime SDK.
+The CI tools pin is independent of the SDK recorded by the original release.
+From the repository root, run
+`python .shinki/core-ci.py --mode standalone --target x86_64-pc-windows-msvc --out shinki/target/ci`
+on a machine with the target toolchain. This runs host checks and writes the
+locked Cargo build log for the shared dependency and license closure.
+No native archive is generated or published by the local browser packager.
+
 ## Build and review
 
 Use PowerShell 7 and the reviewed CoreKit checkout. From the producer root run
-`./shinki/build.ps1 -Kit ../.worktrees/codex/corekit-new-media` for Windows x64 or append
+`./shinki/build.ps1 -Kit .shinki/sdk` for Windows x64 or append
 `-Web` for Emscripten. Each invocation takes the workspace shinki-new-build.lock
 with FileShare.None, releases only its own handle, and uses offline Cargo -j2.
 Run `node shinki/worker-test.mjs` and
-`python -B shinki/verify.py ../.worktrees/codex/corekit-new-media` for metadata checks.
-After a verified build, `python shinki/package.py x86_64-pc-windows-msvc` or
-`python shinki/package.py wasm32-unknown-emscripten` creates a local-only
+`python -B shinki/verify.py .shinki/sdk` for metadata checks.
+After a verified browser build, `python shinki/package.py wasm32-unknown-emscripten` creates a local-only
 ZIP in shinki/target. No release identity, receipt or publication is implied.
 
 The generated crate selects YUka-Rs software composition and the Android
@@ -147,7 +162,7 @@ For Linux x86_64 use -LinuxDistro Arch with a Rust-enabled WSL distribution
 and its offline Cargo cache. To use a separate cache, pass the Linux path
 as YUKA_LINUX_CARGO_HOME via WSLENV. linux.py builds from copied sources
 in a temporary directory and queries the ABI before staging the ELF.
-The package.py targets are aarch64-linux-android and x86_64-unknown-linux-gnu.
+The native CI entry accepts aarch64-linux-android and x86_64-unknown-linux-gnu.
 The Windows Manager intake check only covers the Windows package.
 No mobile or Linux platform MP4 decoder is wired in this candidate.
 

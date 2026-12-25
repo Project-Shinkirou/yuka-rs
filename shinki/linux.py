@@ -14,7 +14,10 @@ with tempfile.TemporaryDirectory(prefix="yuka-build-") as temp:
     work=root/"shinki"
     work.mkdir()
     shutil.copytree(here.parent/"src",root/"src")
-    shutil.copy2(here.parent/"Cargo.toml",root)
+    for name in ("Cargo.toml","LICENSE","THIRD_PARTY_NOTICES.md"):
+        shutil.copy2(here.parent/name,root)
+    for name in ("LICENSE-ShinkiEMU-MIT","AUDIT.md"):
+        shutil.copy2(here/name,work)
     for path in [*here.glob("*.rs"),here/"prepare.py",here/"Cargo.lock"]:
         shutil.copy2(path,work)
     subprocess.run([sys.executable,"prepare.py",kit],cwd=work,check=True)

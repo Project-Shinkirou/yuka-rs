@@ -16,6 +16,8 @@ version="0.1.0"
 edition="2024"
 license="GPL-3.0-only"
 publish=false
+[build-dependencies]
+serde_json="1"
 [dev-dependencies]
 lzma-rust2={{version="=0.25.0",default-features=false,features=["std","xz","optimization","encoder"]}}
 [lib]

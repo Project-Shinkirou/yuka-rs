@@ -11,7 +11,7 @@ target=sys.argv[3] if len(sys.argv)>3 else "x86_64-pc-windows-msvc"
 runtime=json.loads((root/".shinki/runtime.json").read_text())
 validate_runtime(dict(runtime,target=target),target,{target})
 print("runtime v2 ok")
-if len(sys.argv)>2:
+if len(sys.argv)>2 and sys.argv[2] != "--target":
     class Api(c.Structure):
         _fields_=[("size",c.c_uint32),("version",c.c_uint32),("layout",c.c_uint64),("callbacks",c.c_void_p*7)]
     lib=c.CDLL(str(Path(sys.argv[2]).resolve()))

@@ -1,0 +1,3 @@
+[submodule ".shinki/sdk"]
+	path = .shinki/sdk
+	url = https://github.com/Project-Shinkirou/ShinkiEMU-CoreKit.git
