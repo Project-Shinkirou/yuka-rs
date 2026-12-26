@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent / "shinki"
 TARGETS = {
     "standalone": {
         "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu",
-        "aarch64-linux-android",
+        "aarch64-linux-android", "x86_64-linux-android",
     },
 }
 

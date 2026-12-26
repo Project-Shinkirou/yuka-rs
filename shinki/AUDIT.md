@@ -19,7 +19,7 @@ Its tag, existing archives and upstream attribution remain unchanged. There is n
 reviewed fork release sequence for a new publication.
 
 The read-only CoreKit workflow checks Windows x64 on pull requests.
-The Linux x64 and Android arm64 builds are individually selectable on manual runs.
+The Linux x64, Android arm64 and Android x86_64 builds are individually selectable on manual runs.
 Use `git submodule update --init .shinki/sdk` to obtain the exact runtime SDK.
 The CI tools pin is independent of the SDK recorded by the original release.
 From the repository root, run
@@ -162,7 +162,8 @@ For Linux x86_64 use -LinuxDistro Arch with a Rust-enabled WSL distribution
 and its offline Cargo cache. To use a separate cache, pass the Linux path
 as YUKA_LINUX_CARGO_HOME via WSLENV. linux.py builds from copied sources
 in a temporary directory and queries the ABI before staging the ELF.
-The native CI entry accepts aarch64-linux-android and x86_64-unknown-linux-gnu.
+The native CI entry accepts both Android ABIs (aarch64-linux-android and
+x86_64-linux-android), x86_64-unknown-linux-gnu and x86_64-pc-windows-msvc.
 The Windows Manager intake check only covers the Windows package.
 No mobile or Linux platform MP4 decoder is wired in this candidate.
 
