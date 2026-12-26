@@ -1,5 +1,5 @@
 {
- "plugin_id":"yuka-rs","family_id":"yuka-system","display_name":"Yuka RS","version":"0.1.0",
+ "plugin_id":"yuka-rs","family_id":"yuka-system","display_name":"Yuka RS","version":"0.3.1-shinki-1",
  "crate":"yuka_worker","prebuilt":"target/wasm32-unknown-emscripten/debug","license":"GPL-3.0-only",
  "licenses":["LICENSE","THIRD_PARTY_NOTICES.md","shinki/AUDIT.md"],
  "abi_layout":"53484b4900040002","target":"wasm32-unknown-emscripten",

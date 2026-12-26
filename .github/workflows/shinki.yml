@@ -1,13 +1,15 @@
-name: Check Yuka RS native adapter
+name: Verify and publish Yuka RS
 
 on:
+  push:
+    tags: ['0.3.1-shinki-1']
   pull_request:
     branches: [shinki]
     paths-ignore: ['docs/**', '**/*.md']
   workflow_dispatch:
     inputs:
       target:
-        description: Select a single native target
+        description: Select a single target
         type: choice
         required: true
         default: x86_64-pc-windows-msvc
@@ -15,6 +17,7 @@ on:
           - x86_64-pc-windows-msvc
           - x86_64-unknown-linux-gnu
           - aarch64-linux-android
+          - wasm32-unknown-emscripten
           - x86_64-linux-android
 
 permissions:
@@ -25,15 +28,74 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  candidate:
-    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-ci.yml@75a344142dff795d7978b09b820eb8bed7922f78
+  plan:
+    if: github.repository == 'Project-Shinkirou/yuka-rs' && (github.event_name != 'push' || github.event.created)
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.targets.outputs.matrix }}
+      targets: ${{ steps.targets.outputs.targets }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: targets
+        shell: python
+        env:
+          REQUESTED: ${{ inputs.target || 'x86_64-pc-windows-msvc' }}
+        run: |
+          import json, os, runpy, subprocess
+          from pathlib import Path
+          targets = runpy.run_path(".shinki/core-ci.py")["TARGETS"]["standalone"]
+          if os.environ["GITHUB_EVENT_NAME"] == "push":
+              attr = json.loads(Path(".shinki/release-attribution.json").read_text())
+              ref = attr["upstream_identity"]["commit"]
+              for base, head in [(ref, "HEAD"), ("HEAD", "origin/shinki")]:
+                  subprocess.run(["git", "merge-base", "--is-ancestor", base, head], check=True)
+              version = json.loads(Path("shinki/web.json").read_text())["version"]
+              if (version != os.environ["GITHUB_REF_NAME"] or
+                      not version.endswith("-shinki-" + str(attr["release_sequence"]))):
+                  raise SystemExit("Tag does not match the tracked Yuka RS release")
+          else:
+              target = os.environ["REQUESTED"]
+              if target not in targets:
+                  raise SystemExit("Unsupported Yuka RS target")
+              targets = [target]
+          rows = [dict(target=t, runner="windows-2022" if t.endswith("-msvc") else "ubuntu-24.04")
+                  for t in sorted(targets)]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print("matrix=" + json.dumps(dict(include=rows)), file=out)
+              print("targets=" + json.dumps([row["target"] for row in rows]), file=out)
+
+  build:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-ci.yml@66288dd7093d75e70b40e1a18ab2f7f820bfded9
     with:
-      corekit-rev: 75a344142dff795d7978b09b820eb8bed7922f78
-      candidate-only: true
+      corekit-rev: 66288dd7093d75e70b40e1a18ab2f7f820bfded9
+      attribution: .shinki/release-attribution.json
+      upload: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.event.created }}
       platform-setup: true
       submodules: 'true'
-      runner: ${{ (!inputs.target || inputs.target == 'x86_64-pc-windows-msvc') && 'windows-2022' || 'ubuntu-24.04' }}
-      target: ${{ inputs.target || 'x86_64-pc-windows-msvc' }}
+      runner: ${{ matrix.runner }}
+      target: ${{ matrix.target }}
       mode: standalone
-      plugin-id: yuka-rs
       producer: shinki-emu-yuka-rs
+      plugin-id: yuka-rs
+
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created
+    needs: [plan, build]
+    permissions:
+      contents: write
+      actions: read
+    uses: Project-Shinkirou/ShinkiEMU-CoreKit/.github/workflows/core-publish.yml@66288dd7093d75e70b40e1a18ab2f7f820bfded9
+    with:
+      corekit-rev: 66288dd7093d75e70b40e1a18ab2f7f820bfded9
+      plugin-id: yuka-rs
+      attribution: .shinki/release-attribution.json
+      targets: ${{ needs.plan.outputs.targets }}
+      artifact-pattern: 'standalone-yuka-rs-*'

@@ -43,5 +43,5 @@ if len(sys.argv)>2 and sys.argv[2] != "--target":
     assert desc.size==c.sizeof(Descriptor) and desc.version==4
     assert desc.count==1 and desc.formats[0].text()=="yuka.yks001"
     assert runtime["implementations"]==[dict(plugin_id=desc.plugin.text(),family_id=desc.family.text())]
-    assert desc.release.text()=="0.1.0" and desc.display_name.text()==runtime["display_name"]
+    assert desc.release.text()==json.loads((root/"shinki/web.json").read_text())["version"] and desc.display_name.text()==runtime["display_name"]
     print("descriptor matches runtime.json")

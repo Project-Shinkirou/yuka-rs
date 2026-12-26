@@ -12,7 +12,7 @@ kit = Path(sys.argv[1]).resolve() / "Source/FamilyApi/shinki-emu-abi"
 assert "0x53484b4900040002" in (kit/"src/core.rs").read_text()
 (here/"Cargo.toml").write_text(f'''[package]
 name="shinki-emu-yuka-rs"
-version="0.1.0"
+version="0.3.1-shinki-1"
 edition="2024"
 license="GPL-3.0-only"
 publish=false

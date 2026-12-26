@@ -1,10 +1,8 @@
-import {AudioResampler} from 'corekit-resampler'
-import {installMovie} from 'corekit-movie'
 export function open(module, query, host) {
   const m = module.instance()
   const fs = m.FS
   if (!fs || m.yukaMounted) throw Error("A fresh Emscripten FS is required")
-  installMovie(m, host, AudioResampler)
+  module.installYukaMovie(m, host)
   m.yukaMounted = true
   fs.mkdir("/game")
   fs.mkdir("/user")

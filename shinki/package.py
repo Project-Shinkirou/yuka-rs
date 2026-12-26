@@ -17,7 +17,7 @@ runtime["target"] = target
 plugin = runtime["implementations"][0]["plugin_id"]
 files = {"licenses/"+Path(name).name:(root/name).read_bytes() for name in ["LICENSE","THIRD_PARTY_NOTICES.md","shinki/AUDIT.md","shinki/Cargo.lock","shinki/LICENSE-ShinkiEMU-MIT"]}
 # Include declared licenses and local notices only. Never copy a package tree.
-metadata=json.loads(subprocess.check_output(["cargo","metadata","--offline","--locked",
+metadata=json.loads(subprocess.check_output(["cargo","metadata","--locked",
     "--format-version","1","--manifest-path",str(here/"Cargo.toml"),"--filter-platform",target]))
 licenses=[]
 for crate in sorted(metadata["packages"],key=lambda p:(p["name"],p["version"])):
@@ -42,7 +42,7 @@ library = "shinki_emu_core.wasm"
 files[library] = (directory/"core.wasm").read_bytes()
 assert files[library].startswith(b"\x00asm\x01\0\0\0")
 files["bindings.js"] = (directory/"module.mjs").read_bytes()
-files["adapter.js"] = (build/"adapter.mjs").read_bytes()
+files["adapter.js"] = (here/"adapter.js").read_bytes()
 for path in (build/"mediabunny").rglob("*"):
     if path.is_file():
         files["licenses/mediabunny-1.66.8/"+path.relative_to(build/"mediabunny").as_posix()]=path.read_bytes()
@@ -51,7 +51,7 @@ files["web.json"] = (here/"web.json").read_bytes()
 commit = subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"]).strip()
 assert re.fullmatch(rb"[0-9a-f]{40}",commit)
 files["source-commit.txt"] = commit
-manifest = dict(schema="shinki.emu.core_package.v2",plugin_id=plugin,version="0.1.0",
+manifest = dict(schema="shinki.emu.core_package.v2",plugin_id=plugin,version=json.loads(files["web.json"])["version"],
     library=library,runtime=runtime,abi="shinki.emu.native.c.v4",
     files=[dict(path=name,sha256=hashlib.sha256(data).hexdigest()) for name,data in sorted(files.items())])
 files["core.json"] = (json.dumps(manifest,indent=2)+"\n").encode()

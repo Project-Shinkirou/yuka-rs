@@ -15,11 +15,23 @@ No numbered DAT, YKC or YKS samples found in the local library. No original, sta
 ## Native CI
 
 The 0.1.0 release used the original adapter commit 37b5408e59b3716995643a517486c5b9ad631385.
-Its tag, existing archives and upstream attribution remain unchanged. There is no
-reviewed fork release sequence for a new publication.
+Its tag, existing archives and upstream attribution remain unchanged.
+The proposed 0.3.1-shinki-1 release uses the upstream Cargo version at
+276b1b2bb5622379e2e64c96615d12d0dd063471 on main. The upstream repository
+published no tags at review time. The release attribution records sequence 1
+for the first fork-format release. CoreKit derives the canonical package
+identity from this attribution and the exact adapter commit.
 
-The read-only CoreKit workflow checks Windows x64 on pull requests.
-The Linux x64, Android arm64 and Android x86_64 builds are individually selectable on manual runs.
+The new Android x86_64 path shares the ARM64 session, software compositor,
+input, persistence and PCM paths. Both Android builds require an NDK linker
+for the requested ABI. Cross builds skip loading the ELF on the build host.
+This does not certify game rendering, audio output or emulator compatibility.
+
+The CoreKit workflow checks Windows x64 on pull requests.
+Manual checks select one of Windows x64, Linux x64, Android arm64,
+Android x86_64 and Web. Only the reviewed release tag stages all five
+for publication. CoreKit validates the browser bundle against the tracked
+adapter. Its movie dependencies are bundled into the worker bindings.
 Use `git submodule update --init .shinki/sdk` to obtain the exact runtime SDK.
 The CI tools pin is independent of the SDK recorded by the original release.
 From the repository root, run
@@ -122,10 +134,10 @@ Mediabunny distribution converts 32 and 44.1 kHz input. The SDK accepts
 mono/stereo at those rates and at 48 kHz. Output is 48 kHz stereo. Video-only
 sources still use the existing PCM clock.
 
-Use a clean checkout of the pinned kit. Set COREKIT_MOVIE_TOOLS to the
-directory containing package-lock.json and node_modules installed by
-npm install --ignore-scripts --no-audit --no-fund --save-exact mediabunny@1.66.8 esbuild@0.25.12
-(default KIT/target/movie). Web builds run bundle.cjs before worker-test.mjs.
+Use a clean checkout of the pinned kit. Run
+`npm ci --prefix shinki/movie-tools --ignore-scripts --no-audit --no-fund`
+before the local PowerShell Web build. The CoreKit Web entry installs the
+same locked tools and runs bundle.cjs before worker-test.mjs.
 The ZIP includes Mediabunny MPL-2.0 license, package metadata and source.
 check_web.py requires ffmpeg and Chrome. It opens the packaged adapter
 up to the session boundary, then exercises its JS service with generated

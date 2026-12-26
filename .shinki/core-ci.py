@@ -13,6 +13,7 @@ TARGETS = {
     "standalone": {
         "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu",
         "aarch64-linux-android", "x86_64-linux-android",
+        "wasm32-unknown-emscripten",
     },
 }
 
@@ -34,6 +35,10 @@ def main() -> int:
         parser.error("initialize the pinned .shinki/sdk submodule")
     subprocess.run([sys.executable, "-X", "utf8", "prepare.py", sdk], cwd=ROOT, env=env, check=True)
     subprocess.run([sys.executable, "-B", "verify.py", sdk, "--target", args.target], cwd=ROOT, env=env, check=True)
+    if args.target == "wasm32-unknown-emscripten":
+        from web_build import build_web
+        build_web(ROOT, sdk, out, args.target)
+        return 0
     # Never try to execute cross-built tests on the build host.
     host = subprocess.check_output(["rustc", "-vV"], text=True, env=env)
     if f"host: {args.target}" in host.splitlines():

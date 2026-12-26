@@ -1,0 +1,10 @@
+{
+  "adapter_branch": "shinki",
+  "release_sequence": 1,
+  "upstream_identity": {
+    "repo": "https://github.com/kesmeey/YUka-Rs",
+    "ref_kind": "branch",
+    "ref_name": "main",
+    "commit": "276b1b2bb5622379e2e64c96615d12d0dd063471"
+  }
+}

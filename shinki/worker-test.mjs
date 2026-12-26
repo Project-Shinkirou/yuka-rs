@@ -1,6 +1,7 @@
 // Exercise only path grants, persistence and bridge options. No game or VM.
 import assert from 'node:assert/strict'
 import {open} from './target/adapter.mjs'
+import {installYukaMovie} from './target/movie.mjs'
 const directories = new Map()
 const files = new Map()
 const entries = []
@@ -18,7 +19,7 @@ const fs = {
   readdir(path){ return directories.get(path.replace(/\/$/,'')) }
 }
 const m = {FS:fs}
-const module={instance:()=>m,openPortableSession:(_,opts)=>opts}
+const module={installYukaMovie,instance:()=>m,openPortableSession:(_,opts)=>opts}
 const writes=[]
 const name='save/0123456789abcdef/savedata.001'
 const host = {paths:['../dat1.dat','unrelated.dat','../movie.mpg','movies/../bad.mpeg','movies/test.mpg'],files:[{},{},{},{},{size:48}],readAt:(id,offset,dst)=>{assert.equal(id,4);assert.equal(offset,46);return dst.length},yukaFont:new Uint8Array(),saves:new Map([[name,Uint8Array.of(1)],['save/../escape',Uint8Array.of(1)]]),write:(...args)=>writes.push(args)}

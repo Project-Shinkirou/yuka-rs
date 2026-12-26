@@ -42,7 +42,7 @@ try {
  const files=await Promise.all(['clip.mp4','silent.mp4','44100.mp4','32000.mp4'].map(async name=>new Uint8Array(await bytes(name))))
  const paths=['Movies/Clip.MP4','silent.mp4','44100.mp4','32000.mp4']
  let reads=0
- loaded.adapter.open({instance:()=>m,openPortableSession:()=>null},null,{
+ loaded.adapter.open({...loaded.module,instance:()=>m,openPortableSession:()=>null},null,{
     paths,files:files.map(f=>({size:f.length})),yukaFont:new Uint8Array(),saves:new Map(),
     readAt(id,offset,dst){if(dst.length>65536)throw Error('oversize')
       reads++;dst.set(files[id].subarray(offset,offset+dst.length));return dst.length}

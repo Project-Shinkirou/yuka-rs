@@ -44,11 +44,10 @@ try {
         if ($LASTEXITCODE) { throw 'Web compilation failed' }
         em++ -O1 -fwasm-exceptions -sSTACK_SIZE=4194304 -std=c++17 "-I$headers" "$bridge/session.cpp" "$bridge/movie.cpp" "$dest/libshinki_emu_yuka_rs.a" --no-entry -sMODULARIZE -sEXPORT_NAME=createCore -sENVIRONMENT=worker -sALLOW_MEMORY_GROWTH -sFORCE_FILESYSTEM '-sEXPORTED_FUNCTIONS=_malloc,_free,_shinki_emu_query' '-sEXPORTED_RUNTIME_METHODS=UTF8ToString,HEAPU8,FS' -o "$dest/core.js"
         if ($LASTEXITCODE) { throw 'Web link failed' }
-        Get-Content "$dest/core.js","$bridge/bindings.js","$bridge/portable.js" | Set-Content "$dest/module.mjs" -Encoding utf8NoBOM
-        Copy-Item "$dest/module.mjs" "$dest/yuka_worker.js"
-        Copy-Item "$dest/core.wasm" "$dest/yuka_worker_bg.wasm"
         node bundle.cjs $Kit
         if ($LASTEXITCODE) {throw 'Movie bundle failed'}
+        Copy-Item "$dest/module.mjs" "$dest/yuka_worker.js"
+        Copy-Item "$dest/core.wasm" "$dest/yuka_worker_bg.wasm"
         node --check "$dest/module.mjs"
     } elseif ($Check) {
         cargo check --locked --offline -j2
